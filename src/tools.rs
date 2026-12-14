@@ -1,0 +1,519 @@
+//! 三个工具的业务实现：`agent_task`、`agent_plan`、`agent_dispatch`。
+//!
+//! 与 `rpi-orchestrator` 的差异集中在一点：节点的 `role` 会真正解析成
+//! 提示词文件 + 模型 + 工具白名单，而不只是记录。
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use crate::config::TeamConfig;
+use crate::graph::{Graph, Node, NodeSpec, Status};
+use crate::roles;
+use crate::runtime::{self, SessionGraph, Slot};
+use crate::spawn::{self, Launch};
+use crate::verify::{self, Verdict};
+
+/// 任务正文上限（字节）。
+pub const MAX_TASK_BYTES: usize = 20_000;
+
+/// 从注入的 `__rpi` 上下文取会话 id。
+pub fn session_of(params: &Value) -> Option<String> {
+    params
+        .get(rpi_plugin_sdk::HOST_CONTEXT_KEY)
+        .and_then(|ctx| ctx.get("sessionId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// 从注入上下文取工作目录。
+pub fn cwd_of(params: &Value) -> Option<PathBuf> {
+    params
+        .get(rpi_plugin_sdk::HOST_CONTEXT_KEY)
+        .and_then(|ctx| ctx.get("cwd"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+fn str_field<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn u64_field(params: &Value, key: &str) -> Option<u64> {
+    params.get(key).and_then(Value::as_u64)
+}
+
+fn string_list(params: &Value, key: &str) -> Result<Vec<String>, String> {
+    match params.get(key).filter(|v| !v.is_null()) {
+        None => Ok(Vec::new()),
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|err| format!("{key} 解析失败: {err}")),
+    }
+}
+
+/// 角色解析后的执行计划。
+struct Plan {
+    prompt: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+    tools: Option<String>,
+    max_turns: u64,
+    timeout_seconds: u64,
+}
+
+fn plan_for(role: &str, config: &TeamConfig, cwd: Option<&Path>) -> Plan {
+    let (max_turns, timeout_seconds) = config.budgets(role);
+    let (provider, model) = config.model(role);
+    Plan {
+        prompt: roles::resolve(role, None, cwd).combined(),
+        provider,
+        model,
+        tools: config.tools(role),
+        max_turns,
+        timeout_seconds,
+    }
+}
+
+/// 构造成功结果 JSON（`AgentToolResult` 形状）。
+fn result(text: String, details: Value) -> String {
+    json!({ "content": [{ "text": text }], "details": details }).to_string()
+}
+
+/// `agent_task`：按角色跑一次委派。
+pub fn run_task(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {
+    let task = str_field(params, "task").ok_or("task 不能为空")?;
+    if task.len() > MAX_TASK_BYTES {
+        return Err(format!(
+            "task 过长（{} 字节，上限 {MAX_TASK_BYTES}）",
+            task.len()
+        ));
+    }
+    let role = str_field(params, "role").unwrap_or("worker");
+    if !roles::is_valid_role_name(role) {
+        return Err(format!("role 名非法: `{role}`"));
+    }
+    let cwd = cwd_of(params);
+    let config = TeamConfig::load(cwd.as_deref());
+    let mut plan = plan_for(role, &config, cwd.as_deref());
+
+    if let Some(turns) = u64_field(params, "maxTurns") {
+        plan.max_turns = turns.clamp(1, 32);
+    }
+    if let Some(timeout) = u64_field(params, "timeoutSeconds") {
+        plan.timeout_seconds = timeout.clamp(10, 1800);
+    }
+
+    slot.set_progress(format!("角色 `{role}` 执行中"));
+    let board = std::sync::Arc::new(crate::progress::Board::new(format!("agent_task ({role})")));
+    board.declare(vec![format!("{role}#task")]);
+    board.update(&format!("{role}#task"), "running", "");
+    slot.install_board(board.clone());
+    let launch = Launch {
+        role,
+        task,
+        prompt: plan.prompt.as_deref(),
+        provider: plan.provider.as_deref(),
+        model: plan.model.as_deref(),
+        tools: plan.tools.as_deref(),
+        max_turns: plan.max_turns,
+        timeout_seconds: plan.timeout_seconds,
+        cwd: cwd.as_deref(),
+    };
+    let outcome = spawn::run(&launch, &slot.cancelled)?;
+    board.update(
+        &format!("{role}#task"),
+        "done",
+        summarize(&outcome.text),
+    );
+
+    let details = json!({
+        "role": role,
+        "rolePromptFound": plan.prompt.is_some(),
+        "tools": plan.tools,
+        "provider": plan.provider,
+        "model": plan.model,
+        "maxTurns": plan.max_turns,
+        "timeoutSeconds": plan.timeout_seconds,
+        "turnLimited": outcome.turn_limited,
+    });
+    let mut body = outcome.text;
+    if outcome.turn_limited {
+        body.push_str(
+            "\n\n[注意] 子进程达到轮数上限而退出（turnLimited），结果不代表任务完成，请复核交付物。",
+        );
+    }
+    Ok(result(body, details))
+}
+
+/// `agent_plan`：建图 / 改图 / 展示。
+pub fn run_plan(params: &Value) -> Result<String, String> {
+    let action = str_field(params, "action").unwrap_or("show");
+    let session = session_of(params);
+    let cwd = cwd_of(params);
+    let config = TeamConfig::load(cwd.as_deref());
+    let defaults = (config.defaults.max_turns, config.defaults.timeout_seconds);
+
+    match action {
+        "show" => runtime::with_graph(session.as_deref(), |state: &mut SessionGraph| {
+            let text = state.graph.render();
+            Ok(result(text, state.graph.to_value()))
+        }),
+        "set" => {
+            let raw = params.get("nodes").ok_or("action=set 需要 nodes 数组")?;
+            if raw.as_array().map(|a| a.is_empty()).unwrap_or(true) {
+                return Err("nodes 必须是非空数组".to_string());
+            }
+            let specs: Vec<NodeSpec> = serde_json::from_value(raw.clone())
+                .map_err(|err| format!("nodes 解析失败: {err}"))?;
+            let default_role = str_field(params, "role").unwrap_or("worker");
+            runtime::with_graph(session.as_deref(), |state: &mut SessionGraph| {
+                if state.graph.is_running() {
+                    return Err("调度正在运行，请等本波结束后再改图".to_string());
+                }
+                state.graph.set(specs, default_role, defaults)?;
+                let text = state.graph.render();
+                Ok(result(text, state.graph.to_value()))
+            })
+        }
+        "update" => {
+            let added: Vec<NodeSpec> = params
+                .get("addNodes")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|err| format!("addNodes 解析失败: {err}"))?
+                .unwrap_or_default();
+            let removed = string_list(params, "removeIds")?;
+            let reset = string_list(params, "reset")?;
+            let set_deps = parse_set_deps(params)?;
+            let default_role = str_field(params, "role").unwrap_or("worker");
+            runtime::with_graph(session.as_deref(), |state: &mut SessionGraph| {
+                if state.graph.is_running() {
+                    return Err("调度正在运行，请等本波结束后再改图".to_string());
+                }
+                apply_update(
+                    &mut state.graph,
+                    added,
+                    &removed,
+                    set_deps,
+                    &reset,
+                    default_role,
+                    defaults,
+                )?;
+                state.graph.generation += 1;
+                let text = state.graph.render();
+                Ok(result(text, state.graph.to_value()))
+            })
+        }
+        other => Err(format!("未知 action: `{other}`（可用 set/update/show）")),
+    }
+}
+
+fn parse_set_deps(params: &Value) -> Result<Vec<(String, Vec<String>)>, String> {
+    let Some(value) = params.get("setDeps").filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let array = value.as_array().ok_or("setDeps 必须是数组")?;
+    let mut out = Vec::with_capacity(array.len());
+    for item in array {
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or("setDeps 每项需要 id")?;
+        let deps = item
+            .get("deps")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push((id, deps));
+    }
+    Ok(out)
+}
+
+fn node_spec(node: &Node) -> NodeSpec {
+    NodeSpec {
+        id: node.id.clone(),
+        task: node.task.clone(),
+        deps: node.deps.clone(),
+        role: Some(node.role.clone()),
+        max_turns: Some(node.max_turns),
+        timeout_seconds: Some(node.timeout_seconds),
+        expect_file: node.expect_file.clone(),
+        verify: node.verify.clone(),
+    }
+}
+
+fn apply_update(
+    graph: &mut Graph,
+    added: Vec<NodeSpec>,
+    removed: &[String],
+    set_deps: Vec<(String, Vec<String>)>,
+    reset: &[String],
+    default_role: &str,
+    defaults: (u64, u64),
+) -> Result<(), String> {
+    // 先追加，再删除，再改依赖，最后重置（顺序影响校验结果）。
+    if !added.is_empty() {
+        let previous: std::collections::BTreeMap<String, Status> =
+            graph.nodes.iter().map(|n| (n.id.clone(), n.status)).collect();
+        let mut existing: Vec<NodeSpec> = graph.nodes.iter().map(node_spec).collect();
+        existing.extend(added);
+        graph.set(existing, default_role, defaults)?;
+        // 保留原有节点状态，避免改图把已完成的工作重置。
+        for node in &mut graph.nodes {
+            if let Some(status) = previous.get(&node.id) {
+                node.status = *status;
+            }
+        }
+    }
+
+    for id in removed {
+        let id = id.trim();
+        if graph.get(id).is_some() {
+            graph.nodes.retain(|n| n.id != id);
+            for node in &mut graph.nodes {
+                node.deps.retain(|d| d != id);
+            }
+        }
+    }
+
+    for (id, deps) in set_deps {
+        if graph.get(&id).is_none() {
+            return Err(format!("setDeps 指向不存在的节点 `{id}`"));
+        }
+        let cleaned: Vec<String> = deps
+            .iter()
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty())
+            .collect();
+        for dep in &cleaned {
+            if graph.get(dep).is_none() {
+                return Err(format!("节点 `{id}` 依赖不存在的 `{dep}`"));
+            }
+        }
+        if let Some(node) = graph.nodes.iter_mut().find(|n| n.id == id) {
+            node.deps = cleaned;
+        }
+    }
+
+    for id in reset {
+        let id = id.trim();
+        let node = graph
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == id)
+            .ok_or_else(|| format!("reset 指向不存在的节点 `{id}`"))?;
+        node.status = Status::Pending;
+        node.note = None;
+    }
+
+    graph.check_cycle()
+}
+
+/// `agent_dispatch`：推进一波。
+pub fn run_dispatch(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {
+    let session = session_of(params);
+    let cwd = cwd_of(params);
+    let config = TeamConfig::load(cwd.as_deref());
+    let max_parallel = u64_field(params, "maxParallel").unwrap_or(4).clamp(1, 16) as usize;
+
+    // 取就绪集合，并在锁内标记 running 抢占本波。
+    let (ready, generation) = runtime::with_graph(session.as_deref(), |state: &mut SessionGraph| {
+        if state.graph.is_running() {
+            return Err("已有波次在运行，等待其结束再调用 dispatch".to_string());
+        }
+        state.graph.propagate_failures();
+        let ready = state.graph.ready();
+        if ready.is_empty() {
+            if state.graph.has_pending() {
+                return Err("无进展：剩余节点均被未完成的依赖阻塞".to_string());
+            }
+            return Err("没有就绪节点（图已完成或为空）".to_string());
+        }
+        for id in &ready {
+            state.graph.mark_running(id);
+        }
+        Ok((ready, state.graph.generation))
+    })?;
+
+    slot.set_progress(format!("本波 {} 个节点", ready.len()));
+
+    // 状态板：每个节点一行，随波次推进实时更新。
+    let board = std::sync::Arc::new(crate::progress::Board::new(format!(
+        "agent_dispatch ({} 个节点)",
+        ready.len()
+    )));
+    let labels: Vec<String> = ready
+        .iter()
+        .map(|id| {
+            let role = runtime::with_graph(session.as_deref(), |s: &mut SessionGraph| {
+                s.graph.get(id).map(|n| n.role.clone())
+            })
+            .unwrap_or_else(|| "worker".to_string());
+            format!("{role}#{id}")
+        })
+        .collect();
+    board.declare(labels.clone());
+    slot.install_board(board.clone());
+
+    let mut outcomes: Vec<(String, Result<String, String>)> = Vec::new();
+    for chunk in ready.chunks(max_parallel) {
+        if slot.is_cancelled() {
+            break;
+        }
+        let mut handles = Vec::new();
+        for id in chunk {
+            let node = runtime::with_graph(session.as_deref(), |s: &mut SessionGraph| {
+                s.graph.get(id).cloned()
+            })
+            .ok_or_else(|| format!("节点 `{id}` 在调度中消失"))?;
+            let plan = plan_for(&node.role, &config, cwd.as_deref());
+            let cancelled = slot.cancelled.clone();
+            let task_cwd = cwd.clone();
+            let node_id = node.id.clone();
+            let label = format!("{}#{}", node.role, node.id);
+            board.update(&label, "running", "");
+            let handle = std::thread::spawn(move || {
+                let launch = Launch {
+                    role: &node.role,
+                    task: &node.task,
+                    prompt: plan.prompt.as_deref(),
+                    provider: plan.provider.as_deref(),
+                    model: plan.model.as_deref(),
+                    tools: plan.tools.as_deref(),
+                    max_turns: node.max_turns,
+                    timeout_seconds: node.timeout_seconds,
+                    cwd: task_cwd.as_deref(),
+                };
+                let outcome = spawn::run(&launch, &cancelled)?;
+                if cancelled.load(Ordering::SeqCst) {
+                    return Err("已取消".to_string());
+                }
+                match verify::check(
+                    node.expect_file.as_deref(),
+                    node.verify.as_deref(),
+                    task_cwd.as_deref(),
+                    node.timeout_seconds,
+                    &cancelled,
+                ) {
+                    Verdict::Pass => Ok(outcome.text),
+                    Verdict::Fail(reason) => Err(reason),
+                }
+            });
+            handles.push((node_id, label, handle));
+        }
+        for (id, label, handle) in handles {
+            let result = handle
+                .join()
+                .unwrap_or_else(|_| Err(format!("节点 `{id}` 执行线程崩溃")));
+            match &result {
+                Ok(output) => board.update(&label, "done", summarize(output)),
+                Err(reason) => board.update(&label, "failed", reason.clone()),
+            }
+            outcomes.push((id, result));
+        }
+    }
+
+    // 写回结果，并检测图/会话是否在调度期间被改过。
+    let (text, details) = runtime::with_graph(session.as_deref(), |state: &mut SessionGraph| {
+        if state.graph.generation != generation {
+            return Err("计划在调度期间被修改，本波结果已丢弃".to_string());
+        }
+        let cancelled = slot.is_cancelled();
+        let mut lines = String::from("| id | status | 摘要 |\n|---|---|---|\n");
+        for (id, result) in &outcomes {
+            match result {
+                Ok(output) => {
+                    let summary = summarize(output).replace('|', "\\|");
+                    state.graph.mark_done(id, summarize(output));
+                    lines.push_str(&format!("| {id} | done | {summary} |\n"));
+                }
+                Err(reason) => {
+                    state.graph.mark_failed(id, reason.clone());
+                    lines.push_str(&format!("| {id} | failed | {} |\n", reason.replace('|', "\\|")));
+                }
+            }
+        }
+        if cancelled {
+            state.graph.reset_unstarted();
+            lines.push_str("\n[本波被取消，未开始的节点已退回 pending]\n");
+        }
+        state.graph.propagate_failures();
+        lines.push('\n');
+        lines.push_str(&state.graph.render());
+        Ok((lines, state.graph.to_value()))
+    })?;
+
+    Ok(result(text, details))
+}
+
+fn summarize(text: &str) -> String {
+    let first = text.lines().next().unwrap_or("").trim();
+    if first.is_empty() {
+        "完成（无文本）".to_string()
+    } else if first.chars().count() > 120 {
+        format!("{}…", first.chars().take(120).collect::<String>())
+    } else {
+        first.to_string()
+    }
+}
+
+/// 角色清单工具：列出可用角色及其配置来源。
+pub fn run_roles(params: &Value) -> Result<String, String> {
+    let cwd = cwd_of(params);
+    let config = TeamConfig::load(cwd.as_deref());
+    let names = roles::list_roles(cwd.as_deref());
+    if names.is_empty() {
+        return Ok(result(
+            format!(
+                "未找到任何角色提示词。请把 `<role>.md` 放进 `{}/` 或 `~/.rpi/agent/{}/`。",
+                roles::TEAM_DIR_NAME,
+                roles::TEAM_DIR_NAME
+            ),
+            json!({ "roles": [] }),
+        ));
+    }
+    let mut text = String::from("| role | 提示词 | 模型 | 工具 | maxTurns | timeout |\n|---|---|---|---|---|---|\n");
+    let mut details = Vec::new();
+    for name in &names {
+        let resolved = roles::resolve(name, None, cwd.as_deref());
+        let (max_turns, timeout_seconds) = config.budgets(name);
+        let (provider, model) = config.model(name);
+        let model_label = match (&provider, &model) {
+            (Some(p), Some(m)) => format!("{p}/{m}"),
+            _ => "继承调用方".to_string(),
+        };
+        let tools_label = config.tools(name).unwrap_or_else(|| "全部".to_string());
+        text.push_str(&format!(
+            "| {name} | {} | {model_label} | {tools_label} | {max_turns} | {timeout_seconds}s |\n",
+            if resolved.is_found() { "已加载" } else { "缺失" }
+        ));
+        details.push(json!({
+            "role": resolved.name,
+            "promptFound": resolved.is_found(),
+            "sources": resolved.sources.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+            "provider": provider,
+            "model": model,
+            "tools": config.tools(name),
+            "maxTurns": max_turns,
+            "timeoutSeconds": timeout_seconds,
+        }));
+    }
+    Ok(result(text, json!({ "roles": details })))
+}
