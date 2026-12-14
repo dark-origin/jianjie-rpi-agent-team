@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "agent-team",
+  "version": "0.6.0",
+  "title": "Agent Team",
+  "description": "查看 rpi 子代理的角色配置与运行状态。",
+  "panels": [
+    { "id": "board", "title": "Agent Team", "slot": "inspector.tabs", "entry": "board.html", "protocol": 1 }
+  ],
+  "actions": {
+    "observe-session": { "capability": "desktop.observeSession" },
+    "observe-chat": { "capability": "desktop.observeChat" }
+  }
+}

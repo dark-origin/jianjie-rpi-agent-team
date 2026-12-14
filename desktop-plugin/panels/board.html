@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent Team</title>
+  <style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 12px 14px;
+      font: 12.5px/1.55 ui-sans-serif, system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+      background: transparent; color: var(--work-fg, CanvasText);
+    }
+    h2 {
+      font-size: 11.5px; font-weight: 600; margin: 0 0 6px;
+      opacity: .72; letter-spacing: .03em; text-transform: uppercase;
+    }
+    .bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    .bar .grow { flex: 1; min-width: 0; font-weight: 600; font-size: 13px; }
+    .pill {
+      padding: 1px 8px; border-radius: 999px; font-size: 11px;
+      background: color-mix(in srgb, CanvasText 9%, transparent);
+      font-variant-numeric: tabular-nums;
+    }
+    .pill.run { background: color-mix(in srgb, #2f6fed 22%, transparent); }
+    .pill.ok  { background: color-mix(in srgb, #12a150 22%, transparent); }
+    .pill.bad { background: color-mix(in srgb, #d93025 22%, transparent); }
+    .pill.idle{ background: color-mix(in srgb, CanvasText 9%, transparent); }
+    button {
+      font: inherit; font-size: 11.5px; padding: 3px 9px; border-radius: 6px;
+      border: 1px solid color-mix(in srgb, CanvasText 20%, transparent);
+      background: color-mix(in srgb, CanvasText 6%, transparent);
+      color: inherit; cursor: pointer;
+    }
+    button:hover { background: color-mix(in srgb, CanvasText 12%, transparent); }
+    .node {
+      border: 1px solid color-mix(in srgb, CanvasText 14%, transparent);
+      border-radius: 8px; padding: 7px 10px; margin-bottom: 6px;
+    }
+    .node.running { border-color: color-mix(in srgb, #2f6fed 48%, transparent); }
+    .node.done    { border-color: color-mix(in srgb, #12a150 42%, transparent); }
+    .node.failed  { border-color: color-mix(in srgb, #d93025 48%, transparent); }
+    .row { display: flex; align-items: baseline; gap: 8px; }
+    .name {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 12px; font-weight: 600; flex: 1; min-width: 0;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .state { font-size: 11px; opacity: .72; }
+    .note { font-size: 11.5px; opacity: .82; margin-top: 3px; word-break: break-word; }
+    table { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-top: 4px; }
+    th, td {
+      text-align: left; padding: 4px 6px;
+      border-bottom: 1px solid color-mix(in srgb, CanvasText 10%, transparent);
+      vertical-align: top;
+    }
+    th { opacity: .7; font-weight: 600; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .empty, .hint { opacity: .62; font-size: 11.5px; }
+    .ok { color: #12a150; }
+    .miss { color: #d93025; }
+    .sec { margin-top: 16px; }
+    code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
+    pre {
+      margin: 6px 0 0; padding: 7px 9px; overflow: auto; max-height: 220px;
+      background: color-mix(in srgb, CanvasText 6%, transparent);
+      border-radius: 6px; font-size: 10.5px; line-height: 1.45;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      white-space: pre-wrap; word-break: break-all;
+    }
+    details summary { cursor: pointer; font-size: 11.5px; opacity: .75; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <span class="grow">Agent Team</span>
+    <span id="counts"></span>
+    <button id="refresh" type="button">刷新</button>
+  </div>
+
+  <div id="nodes">
+    <p class="empty">暂无子代理在运行。在对话中调用 <code>agent_task</code> 或 <code>agent_dispatch</code>。</p>
+  </div>
+
+  <div class="sec">
+    <h2>角色配置</h2>
+    <div id="roles"><p class="empty">载入中…</p></div>
+  </div>
+
+  <div class="sec">
+    <h2>会话</h2>
+    <div id="session"><p class="empty">—</p></div>
+  </div>
+
+  <div class="sec">
+    <h2>能力探测</h2>
+    <div id="caps"><p class="empty">尚未探测。</p></div>
+    <details>
+      <summary>查看原始返回（排查用）</summary>
+      <pre id="raw">—</pre>
+    </details>
+  </div>
+
+  <script type="module">
+    // 角色快照内联：插件 TAR 里每个文件都必须有归属（资源或面板入口），
+    // 独立的 assets/*.json 会被判为孤儿载荷而拒绝安装。
+    const ROLES_SNAPSHOT = {
+          "generatedBy": "jianjie-rpi-agent-team",
+          "roles": [
+                {
+                      "role": "orchestrator",
+                      "promptFound": true,
+                      "provider": null,
+                      "model": null,
+                      "tools": "read,agent_task,agent_plan,agent_dispatch,agent_roles,ask_user,todo",
+                      "maxTurns": 24
+                },
+                {
+                      "role": "explorer",
+                      "promptFound": true,
+                      "provider": "magpie",
+                      "model": "group/fastest-first",
+                      "tools": "read,bash",
+                      "maxTurns": 8
+                },
+                {
+                      "role": "coder",
+                      "promptFound": true,
+                      "provider": null,
+                      "model": null,
+                      "tools": "read,bash,edit,write",
+                      "maxTurns": 16
+                },
+                {
+                      "role": "fixer",
+                      "promptFound": true,
+                      "provider": "opendesign",
+                      "model": "kimi-k2.7-code",
+                      "tools": "read,bash,edit,write",
+                      "maxTurns": 12
+                },
+                {
+                      "role": "reviewer",
+                      "promptFound": true,
+                      "provider": null,
+                      "model": null,
+                      "tools": "read,bash",
+                      "maxTurns": 8
+                },
+                {
+                      "role": "oracle",
+                      "promptFound": true,
+                      "provider": "opendesign",
+                      "model": "kimi-k2.7-code",
+                      "tools": "read,bash",
+                      "maxTurns": 8
+                },
+                {
+                      "role": "designer",
+                      "promptFound": true,
+                      "provider": "opendesign",
+                      "model": "kimi-k2.7-code",
+                      "tools": "read,bash,edit,write",
+                      "maxTurns": 12
+                },
+                {
+                      "role": "writer",
+                      "promptFound": true,
+                      "provider": null,
+                      "model": null,
+                      "tools": "read,bash,edit,write",
+                      "maxTurns": 12
+                },
+                {
+                      "role": "worker",
+                      "promptFound": true,
+                      "provider": null,
+                      "model": null,
+                      "tools": "read,bash,edit,write",
+                      "maxTurns": 8
+                },
+                {
+                      "role": "plan",
+                      "promptFound": true,
+                      "provider": null,
+                      "model": null,
+                      "tools": "read,write,websearch,webfetch,ask_user",
+                      "maxTurns": 20
+                },
+                {
+                      "role": "build",
+                      "promptFound": true,
+                      "provider": null,
+                      "model": null,
+                      "tools": "read,bash,edit,write",
+                      "maxTurns": 16
+                }
+          ]
+    };
+    // WorkrPi 组件协议 protocol 1：
+    //   组件 → 父：{type:'rpi-component-ready', protocol:1}
+    //   父 → 组件：{type:'rpi-component-init', protocol:1} + MessagePort
+    //   组件 → 父：{type:'request', id, action, arguments}
+    //   父 → 组件：{type:'result', id, value|error} / {type:'theme'} / {type:'event'}
+    // action 必须是 component.json 里声明并绑定 capability 的名字。
+    const pending = new Map();
+    const nodes = new Map();
+    let seq = 0;
+    let port = null;
+    let lastRaw = '';
+
+    const el = (id) => document.getElementById(id);
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    function request(action, args) {
+      return new Promise((resolve, reject) => {
+        if (!port) return reject(new Error('通道未就绪'));
+        const id = String(++seq);
+        pending.set(id, { resolve, reject });
+        port.postMessage({ type: 'request', id, action, arguments: args ?? {} });
+      });
+    }
+
+    /** 解析进度文本里的节点行："▶ reviewer#a — running · 摘要" */
+    function ingest(text, key) {
+      if (typeof text !== 'string') return;
+      for (const raw of text.split('\n')) {
+        const m = raw.trim().match(/^([▶✔✘⊘·])\s+(\S+)\s+—\s+([a-z_]+)(?:\s+·\s+(.*))?$/);
+        if (!m) continue;
+        const st = ['running', 'done', 'failed'].includes(m[3]) ? m[3] : 'queued';
+        nodes.set((key || 'd') + '::' + m[2], { label: m[2], state: st, note: m[4] || '' });
+      }
+    }
+
+    /** 在任意宿主返回结构里递归查找工具进度，字段名做多路兼容。 */
+    function harvest(payload) {
+      if (!payload || typeof payload !== 'object') return;
+      const seen = new Set();
+      const walk = (value, depth) => {
+        if (!value || depth > 6 || seen.has(value)) return;
+        if (Array.isArray(value)) { for (const v of value) walk(v, depth + 1); return; }
+        if (typeof value !== 'object') return;
+        seen.add(value);
+        const callId = value.toolCallId ?? value.tool_call_id ?? value.id;
+        const content = value.partialResult?.content ?? value.content ?? value.result?.content;
+        if (Array.isArray(content)) {
+          const text = content.filter((c) => c && typeof c.text === 'string')
+            .map((c) => c.text).join('\n');
+          if (text) ingest(text, callId);
+        }
+        if (typeof value.text === 'string') ingest(value.text, callId);
+        for (const k of Object.keys(value)) walk(value[k], depth + 1);
+      };
+      walk(payload, 0);
+    }
+
+    function renderNodes() {
+      const list = [...nodes.values()];
+      const box = el('nodes');
+      if (list.length === 0) {
+        box.innerHTML = '<p class="empty">暂无子代理在运行。在对话中调用 <code>agent_task</code> 或 <code>agent_dispatch</code>。</p>';
+        el('counts').innerHTML = '';
+        return;
+      }
+      const run = list.filter((n) => n.state === 'running').length;
+      const ok  = list.filter((n) => n.state === 'done').length;
+      const bad = list.filter((n) => n.state === 'failed').length;
+      el('counts').innerHTML =
+        `<span class="pill run">运行 ${run}</span> ` +
+        `<span class="pill ok">完成 ${ok}</span> ` +
+        `<span class="pill bad">失败 ${bad}</span>`;
+      box.innerHTML = list.map((n) => `
+        <div class="node ${n.state}">
+          <div class="row">
+            <span class="name">${esc(n.label)}</span>
+            <span class="state">${esc(n.state)}</span>
+          </div>
+          ${n.note ? `<div class="note">${esc(n.note)}</div>` : ''}
+        </div>`).join('');
+    }
+
+    function loadRoles() {
+      const roles = ROLES_SNAPSHOT.roles ?? [];
+      if (!roles.length) {
+        el('roles').innerHTML = '<p class="empty">未附带角色快照。</p>';
+        return;
+      }
+      el('roles').innerHTML = `<table>
+        <thead><tr><th>角色</th><th>提示词</th><th>模型</th><th>工具</th><th>轮数</th></tr></thead>
+        <tbody>${roles.map((r) => `<tr>
+          <td class="mono">${esc(r.role)}</td>
+          <td>${r.promptFound ? '<span class="ok">已加载</span>' : '<span class="miss">缺失</span>'}</td>
+          <td class="mono">${r.provider && r.model ? esc(r.provider + '/' + r.model) : '<span class="hint">继承</span>'}</td>
+          <td class="mono">${esc(r.tools ?? '全部')}</td>
+          <td class="mono">${esc(r.maxTurns ?? '')}</td>
+        </tr>`).join('')}</tbody></table>`;
+    }
+
+    /** 探测每项能力是否真的可用，并把原始返回存下来供排查。 */
+    async function probe() {
+      const caps = [
+        ['observe-session', 'desktop.observeSession'],
+        ['observe-chat',    'desktop.observeChat'],
+      ];
+      const rows = [];
+      const raws = {};
+      for (const [action, capability] of caps) {
+        try {
+          const value = await request(action, {});
+          raws[action] = value;
+          const text = JSON.stringify(value);
+          const looksUseful = text && text !== '{}' && text !== 'null';
+          rows.push({
+            capability,
+            state: looksUseful ? 'ok' : 'idle',
+            detail: looksUseful ? `${text.length} 字节` : '返回空',
+          });
+          harvest(value);
+        } catch (error) {
+          raws[action] = { error: String(error?.message ?? error) };
+          rows.push({ capability, state: 'bad', detail: String(error?.message ?? error) });
+        }
+      }
+      lastRaw = JSON.stringify(raws, null, 2);
+      el('raw').textContent = lastRaw;
+      el('caps').innerHTML = `<table>
+        <thead><tr><th>能力</th><th>状态</th><th>返回</th></tr></thead>
+        <tbody>${rows.map((r) => `<tr>
+          <td class="mono">${esc(r.capability)}</td>
+          <td>${r.state === 'ok' ? '<span class="ok">可用</span>'
+               : r.state === 'idle' ? '<span class="hint">空</span>'
+               : '<span class="miss">失败</span>'}</td>
+          <td class="hint">${esc(r.detail)}</td>
+        </tr>`).join('')}</tbody></table>
+        <p class="hint">若 observeChat 显示「空」，说明宿主不向插件暴露工具进度，
+        需要改用插件存储通道传递状态。</p>`;
+      renderNodes();
+    }
+
+    async function loadSession() {
+      try {
+        const session = await request('observe-session', {});
+        const rows = [];
+        const push = (k, v) => {
+          if (v === undefined || v === null || v === '') return;
+          rows.push(`<tr><td style="opacity:.62">${esc(k)}</td><td class="mono">${esc(v)}</td></tr>`);
+        };
+        push('会话', session?.title ?? session?.sessionId);
+        push('项目', session?.project?.name ?? session?.projectId);
+        push('模型', session?.model);
+        push('节点', session?.nodeId);
+        el('session').innerHTML = rows.length
+          ? `<table><tbody>${rows.join('')}</tbody></table>`
+          : '<p class="empty">宿主未返回可显示字段。</p>';
+      } catch {
+        el('session').innerHTML =
+          '<p class="empty">无法读取会话（未授权 desktop.observeSession）。</p>';
+      }
+    }
+
+    function onMessage(event) {
+      const data = event.data;
+      if (!data || typeof data !== 'object') return;
+      if (data.type === 'result') {
+        const key = String(data.id);
+        const waiter = pending.get(key);
+        if (waiter) {
+          pending.delete(key);
+          if (typeof data.error === 'string') waiter.reject(new Error(data.error));
+          else waiter.resolve(data.value);
+        }
+        harvest(data.value);
+        renderNodes();
+      } else if (data.type === 'event') {
+        harvest(data);
+        renderNodes();
+      } else if (data.type === 'theme') {
+        const s = document.documentElement.style;
+        if (data.fg) s.setProperty('--work-fg', data.fg);
+      }
+    }
+
+    window.addEventListener('message', (event) => {
+      if (event.data?.type === 'rpi-component-init' && event.data.protocol === 1) {
+        port = event.ports?.[0] ?? null;
+        if (port) port.onmessage = onMessage;
+        loadSession();
+        probe();
+      }
+    });
+
+    el('refresh').addEventListener('click', () => {
+      loadSession();
+      probe();
+    });
+
+    loadRoles();
+    parent.postMessage({ type: 'rpi-component-ready', protocol: 1 }, '*');
+  </script>
+</body>
+</html>

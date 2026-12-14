@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 2,
+  "id": "agent-team",
+  "version": "0.6.0",
+  "name": "Agent Team",
+  "engines": { "work": ">=0.1.59, <0.2.0" },
+  "contributions": [
+    {
+      "type": "ui",
+      "id": "agent-team-entry",
+      "slot": "sidebar.rail.actions",
+      "icon": "clock",
+      "scope": "project",
+      "title": "Agent Team",
+      "action": { "type": "openPanel", "target": "board" }
+    },
+    {
+      "type": "ui",
+      "id": "board",
+      "slot": "inspector.tabs",
+      "scope": "project",
+      "title": "Agent Team",
+      "text": "查看主 Agent 角色与 rpi 子代理的配置和运行状态。"
+    },
+    {
+      "type": "ui",
+      "id": "role-plan",
+      "slot": "composer.actions",
+      "scope": "session",
+      "title": "规划",
+      "order": 10,
+      "action": { "type": "insertDraft", "text": "/role plan" }
+    },
+    {
+      "type": "ui",
+      "id": "role-build",
+      "slot": "composer.actions",
+      "scope": "session",
+      "title": "执行",
+      "order": 11,
+      "action": { "type": "insertDraft", "text": "/role build" }
+    },
+    {
+      "type": "ui",
+      "id": "role-research",
+      "slot": "composer.actions",
+      "scope": "session",
+      "title": "调研",
+      "order": 12,
+      "action": { "type": "insertDraft", "text": "/role research" }
+    },
+    {
+      "type": "ui",
+      "id": "role-orchestrator",
+      "slot": "composer.actions",
+      "scope": "session",
+      "title": "编排",
+      "order": 13,
+      "action": { "type": "insertDraft", "text": "/role orchestrator" }
+    },
+    {
+      "type": "ui",
+      "id": "role-coder",
+      "slot": "composer.actions",
+      "scope": "session",
+      "title": "写码",
+      "order": 14,
+      "action": { "type": "insertDraft", "text": "/role coder" }
+    },
+    {
+      "type": "ui",
+      "id": "role-reviewer",
+      "slot": "composer.actions",
+      "scope": "session",
+      "title": "评审",
+      "order": 15,
+      "action": { "type": "insertDraft", "text": "/role reviewer" }
+    },
+    {
+      "type": "ui",
+      "id": "role-exit",
+      "slot": "composer.actions",
+      "scope": "session",
+      "title": "退出角色",
+      "order": 16,
+      "action": { "type": "insertDraft", "text": "/role exit" }
+    },
+    {
+      "type": "promptTemplate",
+      "id": "roles",
+      "command": "agent-team",
+      "label": "查看可用角色",
+      "text": "调用 agent_roles 工具，列出本机所有可用角色的提示词、模型、工具白名单与预算，用表格呈现。"
+    },
+    {
+      "type": "promptTemplate",
+      "id": "dispatch",
+      "command": "agent-team-dispatch",
+      "label": "建图并派发多任务",
+      "text": "用 agent_plan 建任务图（节点各自声明 role、deps、verify），再用 agent_dispatch 逐波推进。\n任务清单："
+    }
+  ]
+}
