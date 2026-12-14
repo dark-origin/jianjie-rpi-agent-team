@@ -1,0 +1,10 @@
+{
+  "name": "jianjie-rpi-agent-team-tools",
+  "private": true,
+  "description": "打包与校验 WorkrPi 桌面插件（非 npm 发布包）",
+  "scripts": {
+    "pack": "node scripts/pack-plugin.js",
+    "watch": "node scripts/pack-plugin.js --watch",
+    "check": "node scripts/check-plugin.js desktop-plugin"
+  }
+}

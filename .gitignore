@@ -1,0 +1,6 @@
+dist/*
+target/*
+
+# 含工作区密码的本地脚本，不入版本控制
+打包并安装.bat
+local-secret.txt

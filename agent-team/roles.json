@@ -1,0 +1,30 @@
+{
+  "defaults": {
+    "maxTurns": 8,
+    "timeoutSeconds": 300
+  },
+  "roles": {
+    "worker": {
+      "description": "通用执行者，无专用提示词时使用",
+      "tools": "read,bash,edit,write"
+    },
+    "reviewer": {
+      "description": "只读评审：不修改文件，输出 PASS/FAIL 与 path:line 证据",
+      "tools": "read,bash",
+      "maxTurns": 8,
+      "timeoutSeconds": 600
+    },
+    "coder": {
+      "description": "实现工程师：按已定范围的规格写代码并跑该切片检查",
+      "tools": "read,bash,edit,write",
+      "maxTurns": 16,
+      "timeoutSeconds": 900
+    },
+    "explorer": {
+      "description": "只读调查：定位事实，返回结论与文件行号",
+      "tools": "read,bash",
+      "maxTurns": 8,
+      "timeoutSeconds": 600
+    }
+  }
+}

@@ -1,0 +1,26 @@
+[package]
+name = "jianjie-rpi-agent-team"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+description = "Role-based subagent orchestration for rpi: per-role prompts, model and tool allowlists"
+repository = "https://github.com/jianjie/jianjie-rpi-agent-team"
+readme = "README.md"
+
+[lib]
+name = "jianjie_rpi_agent_team"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rpi-plugin-sdk = "=0.36.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints.rust]
+# 工具 ABI 必须读取/释放宿主分配的裸指针串，`abi` 模块内部单独 allow。
+unsafe_code = "deny"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
