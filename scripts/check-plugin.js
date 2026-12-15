@@ -131,6 +131,17 @@ if (plugin) {
   if (Array.isArray(plugin.resources) && plugin.resources.length > MAX_RESOURCES) {
     fail(`resources 超过上限 ${MAX_RESOURCES}：${plugin.resources.length}`);
   }
+  // 内嵌资源的版本必须与插件版本一致。宿主的全局注册表用
+  // name + version + 内容摘要做身份判定：DLL 内容变了而 version 没变时
+  // 安装会报 HTTP 409（missing, modified, or has different provenance）。
+  for (const r of plugin.resources ?? []) {
+    if (typeof r?.version === 'string' && r.version !== plugin.version) {
+      fail(
+        `resources[${r.name ?? r.kind}].version (${r.version}) 必须等于 ` +
+          `plugin.version (${plugin.version})`,
+      );
+    }
+  }
   // 规范：至少声明一项资源、界面贡献或 v2 原生依赖。
   const hasUi = (plugin.contributions ?? []).some((c) => c && c.type === 'ui');
   const hasResource = Array.isArray(plugin.resources) && plugin.resources.length > 0;
@@ -188,6 +199,14 @@ if (component) {
     const capability = action?.capability;
     if (typeof capability !== 'string' || !capability.startsWith('desktop.')) {
       fail(`actions.${name}.capability 必须是 desktop.* 形式：${JSON.stringify(capability)}`);
+    }
+    // 宿主对项目级（scope=project）面板的强制要求：能力必须显式标记
+    // localOnly，否则安装时报 `Project capabilities require localOnly`。
+    if (action?.localOnly !== true) {
+      fail(
+        `actions.${name}.localOnly 必须为 true（项目级面板的要求）：` +
+          JSON.stringify(action?.localOnly),
+      );
     }
   }
   pass(`component.json：${panels.length} 个面板，${Object.keys(component.actions ?? {}).length} 个能力`);

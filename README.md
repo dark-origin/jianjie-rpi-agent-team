@@ -58,33 +58,76 @@ $RPI_CODING_AGENT_DIR/agent-team/<preset>/<role>.md
 
 角色名只允许字母、数字、`-`、`_`，防止路径穿越。
 
-## 角色配置
+## 配置
 
-`agent-team/roles.json`，与提示词文件同级：
+配置分两层：**全局默认值**在 `agent-team/config.json`，**每个模式与角色的专属配置**写在各自 Markdown 文件的 frontmatter 里。
+
+### 全局默认值
+
+`agent-team/config.json`：
 
 ```json
 {
-  "defaults": { "maxTurns": 8, "timeoutSeconds": 300 },
-  "roles": {
-    "coder": {
-      "provider": "opendesign",
-      "model": "deepseek-v4.1-flash",
-      "tools": "read,edit,write,bash",
-      "maxTurns": 16,
-      "timeoutSeconds": 900
-    },
-    "reviewer": {
-      "tools": "read,bash"
-    }
-  }
+  "defaults": { "maxTurns": 8, "timeoutSeconds": 300, "injectAs": "append" },
+  "modes":   { "default": "build", "allowUnknownSubagents": true },
+  "roles":   { "allowUnknown": false },
+  "concurrency": { "maxParallel": 4, "hardLimit": 32, "groupLimit": 3 }
 }
+```
+
+- `injectAs`：`append`（默认，追加到系统提示词之后）或 `replace`（整体替换）。
+- `modes.default`：`/mode exit` 后回到的模式名；缺省表示回到原生主 Agent。
+- `modes.allowUnknownSubagents`：未进入任何模式时是否允许派发子 Agent。
+- `roles.allowUnknown`：是否允许派发未在 `roles/` 中声明的角色名。
+- `concurrency.maxParallel`：未显式传 `maxParallel` 时的默认并发数，默认 4。
+- `concurrency.hardLimit`：并发硬上限，默认 32，**绝对上限 64**。
+- `concurrency.groupLimit`：进度板每组最多展示行数，默认 3，夹到 1–20。
+
+### 模式配置
+
+`agent-team/modes/<name>.md` 的 frontmatter：
+
+```yaml
+---
+label: 规划
+description: 只读探索，产出实施方案
+tools: [read, bash, docs, mode_submit]
+allowedSubagents: [explorer]
+submit:
+  required: true
+  param: plan
+injectAs: append
+model: { provider: opendesign, model: deepseek-v4.1-flash }
+---
+
+（模式提示词正文）
+```
+
+### 角色配置
+
+`agent-team/roles/<name>.md` 的 frontmatter 声明工具白名单、模型与预算；正文即角色提示词：
+
+```yaml
+---
+description: 实现工程师
+tools: [read, bash, edit, write]
+maxTurns: 16
+timeoutSeconds: 900
+model: { provider: opendesign, model: deepseek-v4.1-flash }
+---
+
+（角色提示词正文）
 ```
 
 规则：
 
 - `provider` 与 `model` 必须**同时**给出才生效，只给一半视为未配置（继承调用方）。
 - `maxTurns` 夹到 1–32，`timeoutSeconds` 夹到 10–1800。
-- 所有字段缺失都不阻塞调用，回退到 `defaults`。
+- 所有字段缺失都不阻塞调用，回退到 `config.json` 的 `defaults`。
+- 模式工具列表必须含 `mode_submit`，否则加载时报告「进入后无法退出」。
+
+> 注：仓库里的 `agent-team/roles.json` 是 0.7.x 早期格式，当前代码**不再读取**，
+> 以 `config.json` 与 Markdown frontmatter 为准。
 
 ## 工具
 
@@ -134,7 +177,22 @@ $RPI_CODING_AGENT_DIR/agent-team/<preset>/<role>.md
 
 ### `agent_dispatch`
 
-推进一波：本波开始时依赖全部 `done` 的 pending 节点并行启动，上限 `maxParallel`（默认 4，夹到 1–16）。新解锁的节点等下一次调用。
+推进一波：本波开始时依赖全部 `done` 的 pending 节点并行启动。新解锁的节点等下一次调用。
+
+并发数由配置决定，三层拦截：
+
+```
+请求 maxParallel  →  concurrency.hardLimit（默认 32）  →  ABSOLUTE_MAX（64）
+```
+
+被夹小时结果开头会给出说明，不会默默降级。
+
+> 每个子 Agent 是一个完整的 `rpi` 子进程。并发调高是真实的资源开销：
+> 16 个并行约相当于同时跑 16 份完整 rpi 进程。`hardLimit` 默认只给 32，
+> 调前请确认内存与模型并发配额。
+
+进度板按角色分组展示，每组最多 `concurrency.groupLimit` 行，超出折叠成
+「另存 N 个已折叠」；运行中的条目始终优先占位。
 
 ### `agent_roles`
 
@@ -151,15 +209,20 @@ $RPI_CODING_AGENT_DIR/agent-team/<preset>/<role>.md
 
 ## 局限
 
-- 没有 `council` 多模型投票、TUI 面板、marketplace —— rpi 扩展 ABI 无对应挂点。
+- 没有 `council` 多模型投票、图形面板、marketplace —— rpi 扩展 ABI 无对应挂点。
 - 与已安装的 `rpi-orchestrator` 是替代关系：两者都占用 `plan`/`dispatch` 语义但工具名不同，可共存；若要避免模型混淆，建议只保留一个。
 
 ## 开发
 
 ```bash
-cargo test            # 24 个单测
-cargo clippy --all-targets
-cargo build --release # 产物 target/release/jianjie_rpi_agent_team.dll
+cargo test                    # 73 个单测
+cargo clippy --all-targets    # 静态检查
+cargo fmt --check             # 格式检查
+cargo build --release         # 产物 target/release/jianjie_rpi_agent_team.dll
 ```
 
-ABI 胶水集中在 `src/abi.rs`（唯一允许 `unsafe` 的模块），其余模块 `unsafe_code = "deny"`。
+`unsafe` 只允许出现在 `src/infra/abi.rs` 与 `src/infra/host.rs`（两者均在模块内
+单独 `allow`），其余模块受 `unsafe_code = "deny"` 约束。
+
+分层规则、依赖方向与校验命令见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)；
+TUI 展示面（`/agents`、`/mode`、工具进度）见 [`docs/TUI-INTERFACE.md`](docs/TUI-INTERFACE.md)。

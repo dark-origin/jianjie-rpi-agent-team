@@ -113,6 +113,15 @@ function writeVersion(version) {
     if (!fs.existsSync(file)) continue;
     const json = readJson(file);
     json.version = version;
+    // 内嵌的原生资源带独立版本。宿主的全局注册表以 name + version 加内容摘要
+    // 作为身份：DLL 变了但 version 不变时会被判为
+    // `Global Extension ... is missing, modified, or has different provenance`（HTTP 409），
+    // 因此资源版本必须跟着插件版本一起走。
+    for (const resource of json.resources || []) {
+      if (typeof resource.version === 'string') {
+        resource.version = version;
+      }
+    }
     fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
   }
 }

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "id": "agent-team",
-  "version": "0.7.2",
+  "version": "0.7.12",
   "name": "Agent Team",
   "engines": {
     "work": ">=0.1.59, <0.2.0"
@@ -10,7 +10,7 @@
     {
       "kind": "extension",
       "name": "agent-team-extension",
-      "version": "0.7.1",
+      "version": "0.7.12",
       "source": {
         "type": "prebuilt",
         "targets": {
@@ -20,74 +20,6 @@
     }
   ],
   "contributions": [
-    {
-      "type": "ui",
-      "id": "agent-team-entry",
-      "slot": "sidebar.rail.actions",
-      "icon": "clock",
-      "scope": "project",
-      "title": "Agent Team",
-      "action": {
-        "type": "openPanel",
-        "target": "board"
-      }
-    },
-    {
-      "type": "ui",
-      "id": "board",
-      "slot": "inspector.tabs",
-      "scope": "project",
-      "title": "Agent Team",
-      "text": "查看主 Agent 角色与 rpi 子代理的配置和运行状态。"
-    },
-    {
-      "type": "ui",
-      "id": "role-plan",
-      "slot": "composer.actions",
-      "scope": "session",
-      "title": "规划",
-      "order": 10,
-      "action": {
-        "type": "insertDraft",
-        "text": "/mode plan"
-      }
-    },
-    {
-      "type": "ui",
-      "id": "role-build",
-      "slot": "composer.actions",
-      "scope": "session",
-      "title": "执行",
-      "order": 11,
-      "action": {
-        "type": "insertDraft",
-        "text": "/mode build"
-      }
-    },
-    {
-      "type": "ui",
-      "id": "role-research",
-      "slot": "composer.actions",
-      "scope": "session",
-      "title": "调研",
-      "order": 12,
-      "action": {
-        "type": "insertDraft",
-        "text": "/mode research"
-      }
-    },
-    {
-      "type": "ui",
-      "id": "role-exit",
-      "slot": "composer.actions",
-      "scope": "session",
-      "title": "退出模式",
-      "order": 13,
-      "action": {
-        "type": "insertDraft",
-        "text": "/mode exit"
-      }
-    },
     {
       "type": "promptTemplate",
       "id": "roles",
