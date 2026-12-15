@@ -215,7 +215,7 @@ model: { provider: opendesign, model: deepseek-v4.1-flash }
 ## 开发
 
 ```bash
-cargo test                    # 73 个单测
+cargo test                    # 77 个单测
 cargo clippy --all-targets    # 静态检查
 cargo fmt --check             # 格式检查
 cargo build --release         # 产物 target/release/jianjie_rpi_agent_team.dll

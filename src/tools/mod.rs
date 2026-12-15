@@ -126,7 +126,25 @@ fn check_subagent_allowed(role: &str, loaded: &Loaded, session: &str) -> Result<
 }
 
 /// 构造成功结果 JSON（`AgentToolResult` 形状）。
+///
+/// `details.markdown = true` 告诉 TUI 用 markdown 组件渲染正文，而不是把
+/// `| a | b |` 与 `###` 当作纯文本打印。本扩展所有工具正文都是 markdown
+/// 表格或列表，因此统一开启；已存在的 details 字段保持不变。
 fn result(text: String, details: Value) -> String {
+    payload(text, details)
+}
+
+/// 注入 `markdown: true` 并组装 result JSON。
+///
+/// `details` 非对象时（含 `Null`）替换为只含开关的对象，避免丢弃标记。
+pub(crate) fn payload(text: String, details: Value) -> String {
+    let details = match details {
+        Value::Object(mut map) => {
+            map.insert("markdown".to_string(), Value::Bool(true));
+            Value::Object(map)
+        }
+        _ => json!({ "markdown": true }),
+    };
     json!({ "content": [{ "text": text }], "details": details }).to_string()
 }
 
@@ -635,4 +653,31 @@ pub fn run_roles(params: &Value) -> Result<String, String> {
         text,
         json!({ "roles": details, "errors": loaded.errors }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 回归：TUI 靠 `details.markdown = true` 决定走 markdown 渲染，
+    /// 缺少该标记时表格会被当作纯文本打印（管道符原样出现）。
+    #[test]
+    fn result_marks_body_as_markdown() {
+        let encoded = payload("| a | b |".to_string(), json!({ "k": 1 }));
+        let parsed: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(parsed["details"]["markdown"], Value::Bool(true));
+        // 原有字段必须保留，不能被标记覆盖掉。
+        assert_eq!(parsed["details"]["k"], 1);
+        assert_eq!(parsed["content"][0]["text"], "| a | b |");
+    }
+
+    /// `details` 不是对象时也不能丢标记。
+    #[test]
+    fn result_keeps_markdown_flag_for_non_object_details() {
+        for details in [Value::Null, json!([]), json!("x")] {
+            let encoded = payload("### t".to_string(), details);
+            let parsed: Value = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(parsed["details"]["markdown"], Value::Bool(true));
+        }
+    }
 }

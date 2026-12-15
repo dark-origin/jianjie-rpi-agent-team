@@ -218,8 +218,9 @@ pub fn run_submit(
     ))
 }
 
+/// 构造结果 JSON；复用 `tools` 层的实现，确保两边都带 `markdown: true`。
 fn result(text: String, details: Value) -> String {
-    json!({ "content": [{ "text": text }], "details": details }).to_string()
+    crate::tools::payload(text, details)
 }
 
 #[cfg(test)]
