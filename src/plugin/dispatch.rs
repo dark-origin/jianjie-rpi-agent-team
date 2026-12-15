@@ -37,9 +37,13 @@ pub fn host() -> Option<Host> {
     *HOST.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// 从注入上下文取会话 id。
+/// 从注入上下文取会话 id，并做与命令侧相同的归一化。
+///
+/// 归一化至关重要：宿主给命令与工具下发的 `sessionId` 不总是一致（无持久
+/// 会话时可能是 `ephemeral`，也可能缺失）。不统一就会导致「模式已进入但派发
+/// 被拒」这类状态错位。
 pub fn session_of(params: &serde_json::Value) -> String {
-    tools::session_of(params).unwrap_or_else(|| "__default__".to_string())
+    crate::runtime::session_key(tools::session_of(params).as_deref())
 }
 
 /// 构造某个工具的对宿主声明。
@@ -72,30 +76,9 @@ pub fn start(
             }),
         );
         let outcome = dispatch(name, &value, &worker);
-        // 清单数据：只在会改变配置视图的工具上追加，避免每次调用都带。
-        let catalog_block = if matches!(name, "agent_roles" | "mode_switch" | "mode_current") {
-            let active = crate::domain::mode::state::snapshot(&session).active;
-            let block = crate::catalog::inline_block(&value, active.as_deref());
-            crate::infra::diag::log(
-                "catalog.inline",
-                serde_json::json!({
-                    "tool": name,
-                    "session": session,
-                    "attached": block.is_some(),
-                    "bytes": block.as_ref().map(|b| b.len()),
-                }),
-            );
-            block
-        } else {
-            None
-        };
         let elapsed_ms = started.elapsed().as_millis();
         match outcome {
-            Ok(mut text) => {
-                if let Some(block) = catalog_block {
-                    text.push('\n');
-                    text.push_str(&block);
-                }
+            Ok(text) => {
                 crate::infra::diag::log(
                     "tool.done",
                     serde_json::json!({

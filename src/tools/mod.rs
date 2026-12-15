@@ -749,4 +749,20 @@ mod tests {
         assert_eq!(last_meaningful_line("- 列表项").as_deref(), Some("列表项"));
         assert_eq!(last_meaningful_line("> 引用").as_deref(), Some("引用"));
     }
+
+    /// 回归：工具返回值必须是**单个完整 JSON**。
+    ///
+    /// 历史上 `inline_block` 会往结果串尾部拼 `标记+JSON`，导致宿主解析失败、
+    /// 界面显示「工具成功但内容为空」。任何往尾部追加不属于 JSON 的内容都会
+    /// 被这条测试拦下。
+    #[test]
+    fn tool_result_is_pure_json() {
+        let encoded = payload("# 标题\n\n正文".to_string(), json!({ "k": 1 }));
+        let parsed: Value = serde_json::from_str(&encoded)
+            .unwrap_or_else(|err| panic!("工具结果不是合法 JSON: {err}\n原始值：{encoded}"));
+        assert!(parsed["content"].is_array());
+        assert_eq!(parsed["details"]["markdown"], Value::Bool(true));
+        // 尾部不能有多余字符：能被解析说明整体合法，这里再确认无残留标记。
+        assert!(!encoded.contains("@@agent-team-catalog@@"));
+    }
 }

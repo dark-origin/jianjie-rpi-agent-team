@@ -55,12 +55,14 @@ fn mode_command(args_json, out, _owner) {
     let message = match super::dispatch::host() {
         None => "宿主运行时不可用".to_string(),
         Some(host) => {
-            let session = envelope
-                .get("__rpi")
-                .and_then(|c| c.get("sessionId"))
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("__default__")
-                .to_string();
+            // 与工具侧走同一个归一化函数：`ephemeral` 与缺失值都归为
+            // `__default__`，否则命令写入与工具校验会落在不同会话键上。
+            let session = crate::runtime::session_key(
+                envelope
+                    .get("__rpi")
+                    .and_then(|c| c.get("sessionId"))
+                    .and_then(serde_json::Value::as_str),
+            );
 
             let mut parts = args.splitn(2, char::is_whitespace);
             let first = parts.next().unwrap_or("").to_lowercase();
@@ -166,12 +168,12 @@ fn agents_command(args_json, out, _owner) {
         .trim()
         .to_lowercase();
 
-    let session = envelope
-        .get("__rpi")
-        .and_then(|c| c.get("sessionId"))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("__default__")
-        .to_string();
+    let session = crate::runtime::session_key(
+        envelope
+            .get("__rpi")
+            .and_then(|c| c.get("sessionId"))
+            .and_then(serde_json::Value::as_str),
+    );
     // 命令回调没有注入 cwd，用进程当前目录作为项目根。
     let cwd = std::env::current_dir().ok();
     let loaded = Loaded::load(cwd.as_deref());

@@ -34,6 +34,41 @@ cd D:\Project\rpi-extension\jianjie-rpi-agent-team
 rpi dev
 ```
 
+## 模式与角色的区别
+
+两者都承载提示词，但运行位置和能力边界不同，选错会导致功能不可用：
+
+| | 模式（mode） | 角色（role） |
+|---|---|---|
+| 定义位置 | `agent-team/modes/*.md` | `agent-team/roles/*.md` |
+| 运行位置 | 当前会话的主 Agent | 独立子进程 |
+| 能否派发子 Agent | ✅ 可以 | ❌ **不能**（`--exclude-tools` 递归守卫） |
+| 状态持久化 | 会话分支 | 无 |
+| 适合 | 需要多轮、需要调度、需要记忆上下文 | 单次自包含任务 |
+
+**判断依据**：如果这个角色需要调用 `agent_task` / `agent_plan` / `agent_dispatch`，它必须是**模式**，不能是角色。
+子进程启动时固定带 `--exclude-tools agent_task,agent_plan,agent_dispatch`，写进角色文件也调不到。
+
+### 内置模式
+
+| 模式 | 用途 |
+|---|---|
+| `plan` | 把需求转成业务规格，写入 `.spec/` |
+| `orchestrator` | 读规格拆 WBS，用户批准后建图并行派发子 Agent |
+| `build` | 亲自执行小而清晰的任务，不派发 |
+| `research` | 只读调查与问答，不产出方案 |
+
+典型链路：
+
+```text
+/mode plan            产出 .spec/<时间戳>-<标题>.md
+      ↓  切换模式
+/mode orchestrator    读规格 → 拆 WBS → ask_user 批准 → agent_plan + agent_dispatch 并行
+```
+
+并行前提：节点之间不能有 `deps`，同一波内互不依赖的节点才会真正同时执行。
+并发上限见 `config.json` 的 `concurrency` 段。
+
 ## 角色定义
 
 角色 = `agent-team` 目录下的一个 Markdown 文件，文件名即角色名。

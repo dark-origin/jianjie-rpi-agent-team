@@ -1,11 +1,11 @@
 //! 配置清单构建与渲染：把模式与角色配置汇总成结构化数据，再渲染成 TUI 文本。
 //!
-//! 数据只有一份（`build`），两个消费者同源：
+//! 数据只有一份（[`build`]），渲染成两栏对齐列表供 `/agents` 命令展示。
 //!
-//! - `/agents` 命令 → `to_table` → Markdown 表格（TUI 唯一展示面）
-//! - 工具输出尾部 → `inline_block` → 单行 JSON，供外部观测面按标记切出
-//!
-//! 写失败一律只打日志、不影响工具本身：观测面失败不能让主流程（派发、切模式）报错。
+//! 曾有一个 `inline_block` 出山：它把清单 JSON 拼在**工具结果的 JSON 字符串
+//! 尾部**，供已下线的 Inspector 面板切出。那个做法会让工具返回值不再是合法
+//! JSON，宿主解析失败后表现为「工具成功但内容为空」。面板下线后已彻底移除，
+//! 不要再往工具结果尾部拼接任何非 JSON 内容。
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,9 +17,6 @@ use crate::domain::roles;
 
 /// 清单结构版本；字段变更时递增，消费方据此决定能否解析。
 pub const SCHEMA_VERSION: u32 = 1;
-
-/// 用于从工具输出中切出清单 JSON 的标记。
-pub const INLINE_MARKER: &str = "@@agent-team-catalog@@";
 
 /// 列表里两类条目的类型字面量，与渲染分支一一对应。
 pub const KIND_MODE: &str = "mode";
@@ -369,72 +366,6 @@ fn origin_label(row: &Value) -> String {
         Some("project") => "项目级".to_string(),
         _ => "用户级".to_string(),
     }
-}
-
-/// 生成内联在工具输出尾部的清单块。
-///
-/// 清单随工具输出一并返回：写成一行 `标记 + 单行 JSON`，消费方按标记切出。
-///
-/// 返回 `None` 表示本次无需附带（缺 cwd 或序列化失败），不影响工具结果。
-///
-/// `active` 由调用方注入：展示层不自行读取运行态，否则会形成
-/// `catalog → mode::state` 的反向依赖。
-pub fn inline_block(params: &Value, active: Option<&str>) -> Option<String> {
-    let cwd = params
-        .get(rpi_plugin_sdk::HOST_CONTEXT_KEY)
-        .and_then(|ctx| ctx.get("cwd"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from);
-    let Some(cwd) = cwd else {
-        crate::infra::diag::log("catalog.skip", serde_json::json!({ "reason": "no-cwd" }));
-        return None;
-    };
-    let session = params
-        .get(rpi_plugin_sdk::HOST_CONTEXT_KEY)
-        .and_then(|ctx| ctx.get("sessionId"))
-        .and_then(Value::as_str)
-        .unwrap_or("__default__")
-        .to_string();
-    let loaded = Loaded::load(Some(&cwd));
-    // `roles::list_roles` 会把 `agent-team/` 下的任意子目录当成 preset 展开，
-    // 因而 `modes/` 里的文件也会被当成角色名返回；按模式名过滤掉。
-    let discovered = roles::list_roles(Some(&cwd));
-    let legacy: Vec<String> = discovered
-        .iter()
-        .filter(|name| !loaded.modes.contains_key(*name))
-        .cloned()
-        .collect();
-    let dropped: Vec<&String> = discovered
-        .iter()
-        .filter(|name| loaded.modes.contains_key(*name))
-        .collect();
-    crate::infra::diag::log(
-        "catalog.build",
-        serde_json::json!({
-            "session": session,
-            "cwd": cwd.display().to_string(),
-            "modes": loaded.modes.len(),
-            "roles": loaded.roles.len(),
-            "legacyRoles": legacy.len(),
-            "droppedAsMode": dropped,
-            "active": active,
-            "loadErrors": loaded.errors.len(),
-        }),
-    );
-    let payload = build(&loaded, &cwd, active, &legacy);
-    let json = match serde_json::to_string(&payload) {
-        Ok(json) => json,
-        Err(err) => {
-            crate::infra::diag::log_error(
-                "catalog.serialize",
-                &format!("内联清单序列化失败（session={session}）：{err}"),
-            );
-            return None;
-        }
-    };
-    Some(format!("{INLINE_MARKER}{json}"))
 }
 
 #[cfg(test)]

@@ -143,7 +143,6 @@ pub fn register(api: &PluginApi) -> i32 {
             "tools": TOOL_NAMES,
             "commands": ["mode", "agents"],
             "logFile": crate::infra::diag::log_path().map(|p| p.display().to_string()),
-            "catalogMarker": crate::catalog::INLINE_MARKER,
         }),
     );
     0

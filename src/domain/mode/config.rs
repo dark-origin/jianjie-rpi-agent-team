@@ -492,4 +492,31 @@ mod tests {
         loaded.validate();
         assert!(loaded.errors.iter().any(|e| e.contains("ghost")));
     }
+
+    #[test]
+    fn orchestrator_mode_parses() {
+        let home = crate::infra::paths::agent_home();
+        let Some(home) = home else {
+            return;
+        };
+        let dir = home.join("agent-team");
+        if !dir.is_dir() {
+            return;
+        }
+        let loaded = crate::domain::mode::config::Loaded::load(None);
+        let orch = loaded.modes.get("orchestrator");
+        match orch {
+            Some(spec) => {
+                assert!(spec.tools.contains(&"agent_plan".to_string()));
+                assert!(spec.tools.contains(&"ask_user".to_string()));
+                assert!(!spec.tools.contains(&"bash".to_string()));
+                assert!(!loaded.errors.iter().any(|e| e.contains("orchestrator")));
+                println!(
+                    "orchestrator 解析成功: label={} tools={:?}",
+                    spec.label, spec.tools
+                );
+            }
+            None => println!("未找到 orchestrator（可能 home 目录不同）"),
+        }
+    }
 }

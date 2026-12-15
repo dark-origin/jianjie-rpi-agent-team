@@ -22,12 +22,13 @@ fn on_before_agent_start(event_json, out, _owner) {
         }
         return 0;
     };
-    let session = parsed
-        .get("__rpi")
-        .and_then(|c| c.get("sessionId"))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("__default__");
-    let snapshot = state::snapshot(session);
+    let session = crate::runtime::session_key(
+        parsed
+            .get("__rpi")
+            .and_then(|c| c.get("sessionId"))
+            .and_then(serde_json::Value::as_str),
+    );
+    let snapshot = state::snapshot(&session);
     let Some(section) = snapshot.prompt_section() else {
         if out.is_available() {
             out.write("{}".to_string());
