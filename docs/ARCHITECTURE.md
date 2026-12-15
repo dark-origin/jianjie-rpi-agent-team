@@ -103,4 +103,15 @@ grep -rn "crate::runtime\|crate::tools\|crate::catalog\|crate::plugin" src/domai
 ~/.rpi/agent/logs/jianjie-rpi-agent-team.jsonl
 ```
 
-同时镜像到 stderr。关键事件：`plugin.register`、`tool.begin`、`tool.done`、`catalog.build`、`catalog.inline`、`command.agents`、`session.restore`。
+关键事件：`plugin.register`、`tool.begin`、`tool.done`、`catalog.build`、`catalog.inline`、`command.agents`、`session.restore`。
+
+关于 stderr：**常规事件只写文件，不写 stderr**。TUI 宿主会把扩展的 stderr
+渲染在界面输入框附近，早先每条日志都镜像一份，导致 `plugin.register` 这类
+启动必发事件每次都会在界面上冒出整行 JSON。
+
+只有两类内容会写 stderr：
+
+| 来源 | 场景 |
+|---|---|
+| `infra::diag::log_error` | 业务层真出错（带 `level: error`） |
+| `infra::diag` 内部 | 序列化失败、日志目录创建失败、写入失败 |
