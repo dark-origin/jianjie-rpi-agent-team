@@ -101,10 +101,25 @@ pub struct Outcome {
 }
 
 /// 运行一次角色化子进程。
+/// 运行一次角色化子进程。
 pub fn run(launch: &Launch<'_>, cancelled: &Arc<AtomicBool>) -> Result<Outcome, String> {
+    run_with_progress::<fn(&str)>(launch, cancelled, None)
+}
+
+/// 带进度回调的运行：子进程每产出字节就回调一次，供调用方刷新状态板。
+///
+/// 回调在读取线程里同步执行，必须廉价且不能阻塞——它跑在热路径上。
+pub fn run_with_progress<F>(
+    launch: &Launch<'_>,
+    cancelled: &Arc<AtomicBool>,
+    on_output: Option<F>,
+) -> Result<Outcome, String>
+where
+    F: Fn(&str) + Send + 'static,
+{
     let exe =
         std::env::current_exe().map_err(|err| format!("无法解析 rpi 可执行文件路径: {err}"))?;
-    run_with_exe(&exe, launch, cancelled)
+    run_with_exe_inner(&exe, launch, cancelled, on_output)
 }
 
 /// 指定可执行文件的版本（测试用）。
@@ -113,6 +128,18 @@ pub fn run_with_exe(
     launch: &Launch<'_>,
     cancelled: &Arc<AtomicBool>,
 ) -> Result<Outcome, String> {
+    run_with_exe_inner::<fn(&str)>(exe, launch, cancelled, None)
+}
+
+fn run_with_exe_inner<F>(
+    exe: &Path,
+    launch: &Launch<'_>,
+    cancelled: &Arc<AtomicBool>,
+    on_output: Option<F>,
+) -> Result<Outcome, String>
+where
+    F: Fn(&str) + Send + 'static,
+{
     check_cancelled(cancelled)?;
     let mut command = child_command(exe, launch);
     let mut child = command
@@ -124,8 +151,8 @@ pub fn run_with_exe(
     let deadline = Instant::now() + Duration::from_secs(launch.timeout_seconds);
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let out_reader = stdout.map(spawn_reader);
-    let err_reader = stderr.map(spawn_reader);
+    let out_reader = stdout.map(|r| spawn_reader_streaming(r, on_output));
+    let err_reader = stderr.map(|r| spawn_reader_streaming::<_, fn(&str)>(r, None));
     let input = write_stdin(child.stdin.take(), launch.task);
 
     let result = loop {
@@ -233,7 +260,18 @@ impl Reader {
     }
 }
 
-fn spawn_reader<R: Read + Send + 'static>(mut reader: R) -> Reader {
+/// 带进度回调的读取器：每读到一块就回调一次，同时照常累积完整输出。
+///
+/// 回调拿到的是一整块原始文本，可能含多行或半行。调用方负责提取「最后
+/// 一行有效内容」之类的高层语义——本层只保证「有字节到达就通知」。
+///
+/// 这是让 TUI 看到子 Agent 过程的关键：没有它在，父进程只能等子进程退出
+/// 才拿到输出，整个执行期间界面上不会有任何新信息。
+fn spawn_reader_streaming<R, F>(mut reader: R, on_chunk: Option<F>) -> Reader
+where
+    R: Read + Send + 'static,
+    F: Fn(&str) + Send + 'static,
+{
     Reader(Some(std::thread::spawn(move || {
         let mut output = Vec::new();
         let mut buf = [0u8; 8192];
@@ -242,6 +280,12 @@ fn spawn_reader<R: Read + Send + 'static>(mut reader: R) -> Reader {
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(count) => {
+                    let chunk = &buf[..count];
+                    if let Some(cb) = on_chunk.as_ref() {
+                        // 只把可解码的部分交给回调；跨块的多字节字符可能在
+                        // 边界处被截断，用 lossy 处理，避免读线程 panic。
+                        cb(&String::from_utf8_lossy(chunk));
+                    }
                     if output.len() < MAX_OUTPUT_BYTES {
                         let keep = count.min(MAX_OUTPUT_BYTES - output.len());
                         output.extend_from_slice(&buf[..keep]);
@@ -261,7 +305,6 @@ fn spawn_reader<R: Read + Send + 'static>(mut reader: R) -> Reader {
         text
     })))
 }
-
 fn write_stdin(
     stdin: Option<std::process::ChildStdin>,
     task: &str,

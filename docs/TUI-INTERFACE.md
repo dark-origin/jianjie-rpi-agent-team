@@ -21,30 +21,33 @@
 /agents roles    仅角色
 ```
 
-输出为 Markdown 表格，两段同源（`catalog::build`）：
+输出为两栏对齐列表，两段同源（`catalog::build`）：
 
-- 模式段：`模式 | 标签 | 说明 | 工具 | 可派发 | 标记 | 来源`
-- 角色段：`角色 | 说明 | 模型 | 工具 | 轮数 | 超时 | 来源`
+```text
+模式（主 Agent）3 个
+  build         执行  正常实现模式，可写文件  工具 9 个  可派发 全部  用户级
+  plan          规划  只读探索，产出实施方案  工具 4 个  可派发 explorer  用户级  ←当前
 
-### 为什么它会被渲染成表格而不是纯文本
-
-TUI 默认把工具正文当作纯文本打印，`| a | b |` 与 `###` 会原样出现。要启用
-markdown 渲染，结果 JSON 必须带标记：
-
-```json
-{
-  "content": [{ "text": "| 模式 | 标签 |\n|---|---|\n..." }],
-  "details": { "markdown": true }
-}
+角色（子 Agent）9 个
+  coder         实现工程师  模型 继承  工具 4 个  轮数 16  超时 900s  用户级
+  explorer      只读调查    模型 fastest-first  工具 2 个  轮数 8  超时 600s  用户级
 ```
 
-本扩展所有工具结果都经 `tools::payload()` 统一注入该标记（`src/tools/mod.rs`）：
+### 为什么不用 Markdown 表格
 
-- 对象型 `details` → 追加 `markdown: true`，原有字段全部保留；
-- 非对象 `details`（含 `Null`）→ 替换为 `{ "markdown": true }`，不丢标记。
+rpi 1.2.1 的 TUI **不渲染**工具结果里的 Markdown 表格语法，`| a | b |` 与
+`###` 会原样打印。实测结论：
 
-`domain::mode::tools` 的结果也复用同一函数，避免两处逻辑漂移。
-漏掉这个标记的后果就是表格退化为纯文本——曾被当成真实缺陷修复过。
+| 查证项 | 结果 |
+|---|---|
+| 宿主的 `details.markdown` 开关 | 二进制里只存在于发布说明文本，无实现代码 |
+| rpi 版本 | 1.2.1，`updates refresh` 确认已是最新 |
+| 同项目 `jianjie-rpi-state` 的实践 | `PANEL_OK` 恒为 `false`，面板通道在实机被放弃 |
+
+因此改用**两栏对齐列表**：左栏名称按显示宽度补齐，右栏细节用双空格分隔。
+无论宿主管不管 Markdown，纯文本都能读。
+
+宽度计算在 `catalog::display_width`：CJK 与全角符号按 2 列计，其余按 1 列。
 
 标记位：
 
@@ -107,6 +110,23 @@ agent_dispatch (24 个节点) · 12s · 运行 3 / 完成 19 / 失败 2 / 排队
 | `queued` | · |
 
 状态板只在内容变化时推送一次（`take_if_changed`），避免每帧重复。
+
+### 子 Agent 过程是流式的
+
+`spawn` 层用 `spawn_reader_streaming` 逐块读取子进程 stdout，每读到数据就
+回调一次；`tools` 层把回调内容压成「最后一行有效内容」写进状态板的 `note`。
+
+所以并行执行时，界面能看到每个 Agent **此刻在做什么**：
+
+```text
+[coder] 3 个 · 运行 2 / 完成 1
+▶ coder#impl-api — running · 正在写 src/plugin/dispatch.rs
+▶ coder#impl-ui — running · 已定位 3 处调用点
+✔ coder#impl-db — done · 迁移脚本已生成
+```
+
+没有这层流式读取，父进程只能等子进程退出才拿到输出，整个执行期间界面上
+不会有任何新信息——这是「看不到过程」的根因。
 节点完成采用**通道收取**而非顺序 `join`：任一个 Agent 一结束就立即刷新，
 不会因为排在前面的节点跑得久而看不到后面已完成。
 

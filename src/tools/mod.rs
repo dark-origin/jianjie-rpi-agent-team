@@ -192,8 +192,19 @@ pub fn run_task(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {
         timeout_seconds: plan.timeout_seconds,
         cwd: cwd.as_deref(),
     };
-    let outcome = spawn::run(&launch, &slot.cancelled)?;
-    board.update(&format!("{role}#task"), "done", summarize(&outcome.text));
+    let label = format!("{role}#task");
+    let stream_board = board.clone();
+    let stream_label = label.clone();
+    let outcome = spawn::run_with_progress(
+        &launch,
+        &slot.cancelled,
+        Some(move |chunk: &str| {
+            if let Some(line) = last_meaningful_line(chunk) {
+                stream_board.update(&stream_label, "running", line);
+            }
+        }),
+    )?;
+    board.update(&label, "done", summarize(&outcome.text));
 
     let details = json!({
         "role": role,
@@ -463,6 +474,8 @@ pub fn run_dispatch(params: &Value, slot: &Arc<Slot>) -> Result<String, String> 
             let node_id = node.id.clone();
             let label = format!("{}#{}", node.role, node.id);
             board.update(&label, "running", "");
+            let stream_board = board.clone();
+            let stream_label = label.clone();
             let handle = std::thread::spawn(move || {
                 let launch = Launch {
                     role: &node.role,
@@ -475,7 +488,15 @@ pub fn run_dispatch(params: &Value, slot: &Arc<Slot>) -> Result<String, String> 
                     timeout_seconds: node.timeout_seconds,
                     cwd: task_cwd.as_deref(),
                 };
-                let outcome = spawn::run(&launch, &cancelled)?;
+                let outcome = spawn::run_with_progress(
+                    &launch,
+                    &cancelled,
+                    Some(move |chunk: &str| {
+                        if let Some(line) = last_meaningful_line(chunk) {
+                            stream_board.update(&stream_label, "running", line);
+                        }
+                    }),
+                )?;
                 if cancelled.load(Ordering::SeqCst) {
                     return Err("已取消".to_string());
                 }
@@ -568,6 +589,27 @@ pub fn run_dispatch(params: &Value, slot: &Arc<Slot>) -> Result<String, String> 
     Ok(result(text, details))
 }
 
+/// 从子进程输出增量里提取「最后一行有效内容」，用于状态板实时摘要。
+///
+/// 回调收到的是原始字节块，可能只有半行、也可能整块是空白。这里只取最后
+/// 一个非空行并截断长度——状态板一行放不下完整输出，也没必要放。
+fn last_meaningful_line(chunk: &str) -> Option<String> {
+    chunk
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .map(|line| {
+            let cleaned = line.trim_start_matches(|c: char| {
+                c.is_whitespace() || c == '>' || c == '-' || c == '*'
+            });
+            let text = if cleaned.is_empty() { line } else { cleaned };
+            if text.chars().count() > 80 {
+                format!("{}…", text.chars().take(80).collect::<String>())
+            } else {
+                text.to_string()
+            }
+        })
+}
 fn summarize(text: &str) -> String {
     let first = text.lines().next().unwrap_or("").trim();
     if first.is_empty() {
@@ -679,5 +721,32 @@ mod tests {
             let parsed: Value = serde_json::from_str(&encoded).unwrap();
             assert_eq!(parsed["details"]["markdown"], Value::Bool(true));
         }
+    }
+
+    /// 状态板摘要取最后一行有效内容，忽略空白与纯符号行。
+    #[test]
+    fn last_line_picks_trailing_content() {
+        assert_eq!(
+            last_meaningful_line("第一行\n第二行\n").as_deref(),
+            Some("第二行")
+        );
+        assert_eq!(last_meaningful_line("   \n\n  \n"), None);
+        assert_eq!(last_meaningful_line(""), None);
+    }
+
+    /// 超长行必须截断，否则状态板一行放不下。
+    #[test]
+    fn last_line_truncates_long_content() {
+        let long = "x".repeat(200);
+        let got = last_meaningful_line(&long).expect("应有内容");
+        assert!(got.chars().count() <= 81, "未截断：{}", got.chars().count());
+        assert!(got.ends_with('…'));
+    }
+
+    /// 常见的前缀符号（列表、引用）应被剥掉，只留正文。
+    #[test]
+    fn last_line_strips_list_markers() {
+        assert_eq!(last_meaningful_line("- 列表项").as_deref(), Some("列表项"));
+        assert_eq!(last_meaningful_line("> 引用").as_deref(), Some("引用"));
     }
 }

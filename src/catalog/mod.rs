@@ -196,10 +196,12 @@ pub fn build(loaded: &Loaded, cwd: &Path, active: Option<&str>, legacy_roles: &[
     })
 }
 
-/// 渲染 Markdown 表格（TUI 用）。
+/// 渲染为两栏对齐列表（TUI 用）。
 ///
-/// 与 `build` 同源：模式在前、角色在后，类型分开，模式标出当前与默认。
-/// 与 `build` 同源，因此两者内容必然一致。
+/// 与 `build` 同源：模式在前、角色在后，模式标出当前与默认。
+///
+/// 为什么不用 Markdown 表格：rpi 1.2.1 的 TUI 不渲染工具结果里的表格语法，
+/// `| a | b |` 会原样打印。改用对齐列表后，无论宿主管不管 Markdown 都能读。
 pub fn to_table(loaded: &Loaded, cwd: &Path, active: Option<&str>) -> String {
     let legacy: Vec<String> = roles::list_roles(Some(cwd))
         .into_iter()
@@ -213,65 +215,36 @@ pub fn to_table(loaded: &Loaded, cwd: &Path, active: Option<&str>) -> String {
         .as_array()
         .cloned()
         .unwrap_or_default();
-    out.push_str(&format!("### 模式（主 Agent）{} 个\n\n", modes.len()));
+    out.push_str(&format!("模式（主 Agent）{} 个\n", modes.len()));
     if modes.is_empty() {
-        out.push_str("未发现模式。把 `<name>.md` 放进 `agent-team/modes/`。\n");
+        out.push_str("  未发现模式。把 <name>.md 放进 agent-team/modes/。\n");
     } else {
-        out.push_str("| 模式 | 标签 | 说明 | 工具 | 可派发 | 标记 | 来源 |\n");
-        out.push_str("|---|---|---|---|---|---|---|\n");
-        for mode in modes {
+        let mut rows: Vec<(String, String)> = Vec::new();
+        for mode in &modes {
             let name = mode["name"].as_str().unwrap_or_default();
-            let allowed = &mode["allowedSubagents"];
-            let subs = if allowed.as_str() == Some("*") {
-                "全部".to_string()
-            } else {
-                let list: Vec<String> = allowed
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|v| v.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if list.is_empty() {
-                    "禁止".to_string()
-                } else {
-                    list.join(",")
-                }
-            };
-            let mut marks = Vec::new();
+            let mut marks = String::new();
             if active == Some(name) {
-                marks.push("当前");
+                marks.push_str(" ←当前");
+            } else if loaded.config.modes.default.as_deref() == Some(name) {
+                marks.push_str(" ←默认");
             }
-            if loaded.config.modes.default.as_deref() == Some(name) {
-                marks.push("默认");
-            }
-            let tools = mode["tools"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str())
-                        .collect::<Vec<_>>()
-                        .join(",")
-                })
-                .unwrap_or_default();
-            out.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {} | {} |\n",
-                name,
+            let detail = format!(
+                "{}  {}  工具 {}  可派发 {}  {}",
                 mode["label"].as_str().unwrap_or_default(),
                 mode["description"].as_str().unwrap_or_default(),
-                if tools.is_empty() { "全部" } else { &tools },
-                subs,
-                marks.join(" "),
-                origin_label(&mode),
-            ));
+                tools_label(&mode["tools"]),
+                subagent_label(&mode["allowedSubagents"]),
+                origin_label(mode),
+            );
+            rows.push((format!("{name}{marks}"), detail));
         }
+        push_rows(&mut out, &rows, "  ");
     }
 
     if active.is_none() {
-        out.push_str("\n当前未进入任何模式，使用原生主 Agent。");
+        out.push_str("\n未进入任何模式，使用原生主 Agent。");
         if let Some(default) = &loaded.config.modes.default {
-            out.push_str(&format!("默认模式为 `{default}`。"));
+            out.push_str(&format!("默认 {default}。"));
         }
         out.push('\n');
     }
@@ -281,55 +254,112 @@ pub fn to_table(loaded: &Loaded, cwd: &Path, active: Option<&str>) -> String {
         .as_array()
         .cloned()
         .unwrap_or_default();
-    out.push_str(&format!("\n### 角色（子 Agent）{} 个\n\n", role_rows.len()));
+    out.push_str(&format!("\n角色（子 Agent）{} 个\n", role_rows.len()));
     if role_rows.is_empty() {
-        out.push_str("未发现角色。把 `<name>.md` 放进 `agent-team/roles/`。\n");
+        out.push_str("  未发现角色。把 <name>.md 放进 agent-team/roles/。\n");
     } else {
-        out.push_str("| 角色 | 说明 | 模型 | 工具 | 轮数 | 超时 | 来源 |\n");
-        out.push_str("|---|---|---|---|---|---|---|\n");
-        for role in role_rows {
-            let tools = role["tools"]
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    role["tools"]
-                        .as_array()
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|v| v.as_str())
-                                .collect::<Vec<_>>()
-                                .join(",")
-                        })
-                        .unwrap_or_default()
-                });
-            let prompt = if role["promptFound"].as_bool() == Some(true) {
-                String::new()
+        let mut rows: Vec<(String, String)> = Vec::new();
+        for role in &role_rows {
+            let name = role["name"].as_str().unwrap_or_default();
+            let warn = if role["promptFound"].as_bool() == Some(true) {
+                ""
             } else {
-                " **提示词缺失**".to_string()
+                "  ⚠提示词缺失"
             };
-            out.push_str(&format!(
-                "| {}{} | {} | {} | {} | {} | {}s | {} |\n",
-                role["name"].as_str().unwrap_or_default(),
-                prompt,
+            let detail = format!(
+                "{}  模型 {}  工具 {}  轮数 {}  超时 {}s  {}{}",
                 role["description"].as_str().unwrap_or_default(),
                 role["model"].as_str().unwrap_or("继承"),
-                if tools.is_empty() { "全部" } else { &tools },
+                tools_label(&role["tools"]),
                 role["maxTurns"].as_u64().unwrap_or(0),
                 role["timeoutSeconds"].as_u64().unwrap_or(0),
-                origin_label(&role),
-            ));
+                origin_label(role),
+                warn,
+            );
+            rows.push((name.to_string(), detail));
         }
+        push_rows(&mut out, &rows, "  ");
     }
 
     if !loaded.errors.is_empty() {
-        out.push_str(&format!("\n**加载错误** {} 条\n", loaded.errors.len()));
+        out.push_str(&format!("\n加载错误 {} 条\n", loaded.errors.len()));
         for err in loaded.errors.iter().take(5) {
-            out.push_str(&format!("- {err}\n"));
+            out.push_str(&format!("  - {err}\n"));
         }
     }
     out
 }
 
+/// 拼接两栏行：左栏按显示宽度补齐，保证右栏起始列对齐。
+fn push_rows(out: &mut String, rows: &[(String, String)], indent: &str) {
+    let width = rows
+        .iter()
+        .map(|(left, _)| display_width(left))
+        .max()
+        .unwrap_or(0)
+        .min(24);
+    for (left, right) in rows {
+        let pad = width.saturating_sub(display_width(left));
+        out.push_str(&format!("{indent}{left}{}{right}\n", " ".repeat(pad + 2)));
+    }
+}
+
+/// 估算显示宽度：CJK 与全角符号按 2 列计。
+fn display_width(text: &str) -> usize {
+    text.chars()
+        .map(|c| {
+            let code = c as u32;
+            if (0x1100..=0x115F).contains(&code)
+                || (0x2E80..=0xA4CF).contains(&code)
+                || (0xAC00..=0xD7A3).contains(&code)
+                || (0xF900..=0xFAFF).contains(&code)
+                || (0xFE30..=0xFE6F).contains(&code)
+                || (0xFF00..=0xFF60).contains(&code)
+                || (0xFFE0..=0xFFE6).contains(&code)
+            {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
+/// 工具列表标签：只显示数量，完整清单不必在此展开。
+fn tools_label(value: &Value) -> String {
+    let count = match value {
+        Value::Array(a) => a.iter().filter(|v| v.as_str().is_some()).count(),
+        Value::String(s) if !s.trim().is_empty() => {
+            s.split(',').filter(|t| !t.trim().is_empty()).count()
+        }
+        _ => 0,
+    };
+    if count == 0 {
+        "全部".to_string()
+    } else {
+        format!("{count} 个")
+    }
+}
+
+/// 可派发角色标签。
+fn subagent_label(value: &Value) -> String {
+    if value.as_str() == Some("*") {
+        return "全部".to_string();
+    }
+    let list: Vec<String> = value
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if list.is_empty() {
+        "禁止".to_string()
+    } else {
+        list.join(",")
+    }
+}
 /// 来源层级标签。
 fn origin_label(row: &Value) -> String {
     if row["originResolvable"].as_bool() == Some(false) {
@@ -467,5 +497,57 @@ mod tests {
             .unwrap()
             .iter()
             .any(|r| r["name"] == "plan"));
+    }
+
+    /// CJK 按 2 列计，ASCII 按 1 列；否则中文列会错位。
+    #[test]
+    fn display_width_counts_cjk_as_two() {
+        assert_eq!(display_width("abc"), 3);
+        assert_eq!(display_width("模式"), 4);
+        assert_eq!(display_width("build"), 5);
+        assert_eq!(display_width("plan"), 4);
+    }
+
+    /// 两栏行必须真的对齐：右栏起始列相同。
+    #[test]
+    fn push_rows_aligns_right_column() {
+        let rows = vec![
+            ("coder".to_string(), "第一行".to_string()),
+            ("explorer".to_string(), "第二行".to_string()),
+        ];
+        let mut out = String::new();
+        push_rows(&mut out, &rows, "  ");
+        let cols: Vec<usize> = out
+            .lines()
+            .map(|line| {
+                let idx = line.find('第').expect("缺少右栏");
+                display_width(&line[..idx])
+            })
+            .collect();
+        assert_eq!(cols.len(), 2);
+        assert_eq!(cols[0], cols[1], "两行右栏起始列不一致：{out}");
+    }
+
+    /// 空工具列表显示「全部」，非空只显示数量，不展开细节。
+    #[test]
+    fn tools_label_shows_count_only() {
+        assert_eq!(tools_label(&serde_json::json!([])), "全部");
+        assert_eq!(tools_label(&serde_json::Value::Null), "全部");
+        assert_eq!(
+            tools_label(&serde_json::json!(["read", "bash", "edit"])),
+            "3 个"
+        );
+        assert_eq!(tools_label(&serde_json::json!("read,bash")), "2 个");
+    }
+
+    /// 可派发的三种取值都必须有明确文案。
+    #[test]
+    fn subagent_label_covers_all_forms() {
+        assert_eq!(subagent_label(&serde_json::json!("*")), "全部");
+        assert_eq!(subagent_label(&serde_json::json!([])), "禁止");
+        assert_eq!(
+            subagent_label(&serde_json::json!(["explorer", "oracle"])),
+            "explorer,oracle"
+        );
     }
 }
