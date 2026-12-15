@@ -1,9 +1,24 @@
 {
   "schemaVersion": 2,
   "id": "agent-team",
-  "version": "0.6.0",
+  "version": "0.7.2",
   "name": "Agent Team",
-  "engines": { "work": ">=0.1.59, <0.2.0" },
+  "engines": {
+    "work": ">=0.1.59, <0.2.0"
+  },
+  "resources": [
+    {
+      "kind": "extension",
+      "name": "agent-team-extension",
+      "version": "0.7.1",
+      "source": {
+        "type": "prebuilt",
+        "targets": {
+          "windows-x86_64": "resources/native/windows-x86_64/jianjie_rpi_agent_team.dll"
+        }
+      }
+    }
+  ],
   "contributions": [
     {
       "type": "ui",
@@ -12,7 +27,10 @@
       "icon": "clock",
       "scope": "project",
       "title": "Agent Team",
-      "action": { "type": "openPanel", "target": "board" }
+      "action": {
+        "type": "openPanel",
+        "target": "board"
+      }
     },
     {
       "type": "ui",
@@ -29,7 +47,10 @@
       "scope": "session",
       "title": "规划",
       "order": 10,
-      "action": { "type": "insertDraft", "text": "/role plan" }
+      "action": {
+        "type": "insertDraft",
+        "text": "/mode plan"
+      }
     },
     {
       "type": "ui",
@@ -38,7 +59,10 @@
       "scope": "session",
       "title": "执行",
       "order": 11,
-      "action": { "type": "insertDraft", "text": "/role build" }
+      "action": {
+        "type": "insertDraft",
+        "text": "/mode build"
+      }
     },
     {
       "type": "ui",
@@ -47,43 +71,22 @@
       "scope": "session",
       "title": "调研",
       "order": 12,
-      "action": { "type": "insertDraft", "text": "/role research" }
-    },
-    {
-      "type": "ui",
-      "id": "role-orchestrator",
-      "slot": "composer.actions",
-      "scope": "session",
-      "title": "编排",
-      "order": 13,
-      "action": { "type": "insertDraft", "text": "/role orchestrator" }
-    },
-    {
-      "type": "ui",
-      "id": "role-coder",
-      "slot": "composer.actions",
-      "scope": "session",
-      "title": "写码",
-      "order": 14,
-      "action": { "type": "insertDraft", "text": "/role coder" }
-    },
-    {
-      "type": "ui",
-      "id": "role-reviewer",
-      "slot": "composer.actions",
-      "scope": "session",
-      "title": "评审",
-      "order": 15,
-      "action": { "type": "insertDraft", "text": "/role reviewer" }
+      "action": {
+        "type": "insertDraft",
+        "text": "/mode research"
+      }
     },
     {
       "type": "ui",
       "id": "role-exit",
       "slot": "composer.actions",
       "scope": "session",
-      "title": "退出角色",
-      "order": 16,
-      "action": { "type": "insertDraft", "text": "/role exit" }
+      "title": "退出模式",
+      "order": 13,
+      "action": {
+        "type": "insertDraft",
+        "text": "/mode exit"
+      }
     },
     {
       "type": "promptTemplate",
