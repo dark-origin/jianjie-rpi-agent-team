@@ -9,3 +9,4 @@ pub mod diag;
 pub mod frontmatter;
 pub mod host;
 pub mod paths;
+pub mod payload;

@@ -22,13 +22,7 @@ fn on_before_agent_start(event_json, out, _owner) {
         }
         return 0;
     };
-    let session = crate::runtime::session_key(
-        parsed
-            .get("__rpi")
-            .and_then(|c| c.get("sessionId"))
-            .and_then(serde_json::Value::as_str),
-    );
-    let snapshot = state::snapshot(&session);
+    let snapshot = state::snapshot();
     let Some(section) = snapshot.prompt_section() else {
         if out.is_available() {
             out.write("{}".to_string());
@@ -67,7 +61,7 @@ fn on_session_event(_event, _owner) {
     if let Some(host) = host() {
         // 事件不携带会话 id 时用单键，与工具侧保持一致。
         let loaded = Loaded::load(None);
-        match state::restore(&host, "__default__", &loaded) {
+        match state::restore(&host, &loaded) {
             Ok(restored) => crate::infra::diag::log(
                 "session.restore",
                 serde_json::json!({ "outcome": "ok", "active": restored.active }),

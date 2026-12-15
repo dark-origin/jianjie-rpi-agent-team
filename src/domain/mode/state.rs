@@ -106,14 +106,22 @@ fn with_state<R>(f: impl FnOnce(&mut ModeState) -> R) -> R {
 
 /// 读取当前模式状态副本。
 ///
-/// `session` 保留以兼容既有调用方，实际不参与定位（见 [`STATE`] 的说明）。
-pub fn snapshot(_session: &str) -> ModeState {
+/// 状态是进程级的（见 [`STATE`]），不接受也不使用 sessionId。
+pub fn snapshot() -> ModeState {
     with_state(|state| state.clone())
 }
 
 /// 覆盖当前模式状态。
 fn store(next: ModeState) {
     with_state(|state| *state = next);
+}
+
+/// 清空模式状态（测试专用）。
+///
+/// 状态是进程级静态，测试间会互相污染；需要干净起点的用例先调它。
+#[cfg(test)]
+pub fn reset_state() {
+    *STATE.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
 /// 兼容旧调用点的别名：状态已是进程级，无需广播。
@@ -130,8 +138,8 @@ pub struct Switched {
 }
 
 /// 进入某个模式。
-pub fn enter(host: &Host, session: &str, spec: &ModeSpec) -> Result<Switched, String> {
-    let current = snapshot(session);
+pub fn enter(host: &Host, spec: &ModeSpec) -> Result<Switched, String> {
+    let current = snapshot();
     if current.active.as_deref() == Some(spec.name.as_str()) {
         return Ok(Switched {
             mode: spec.name.clone(),
@@ -193,8 +201,8 @@ pub fn enter(host: &Host, session: &str, spec: &ModeSpec) -> Result<Switched, St
 }
 
 /// 退出当前模式，还原前态。
-pub fn exit(host: &Host, session: &str) -> Result<Option<String>, String> {
-    let current = snapshot(session);
+pub fn exit(host: &Host) -> Result<Option<String>, String> {
+    let current = snapshot();
     let Some(mode) = current.active.clone() else {
         return Ok(None);
     };
@@ -213,7 +221,7 @@ pub fn exit(host: &Host, session: &str) -> Result<Option<String>, String> {
 }
 
 /// 从会话分支恢复状态。
-pub fn restore(host: &Host, _session: &str, loaded: &Loaded) -> Result<ModeState, String> {
+pub fn restore(host: &Host, loaded: &Loaded) -> Result<ModeState, String> {
     let entries = host.branch_entries(ENTRY)?;
     let latest = entries
         .iter()
@@ -255,7 +263,7 @@ pub fn restore(host: &Host, _session: &str, loaded: &Loaded) -> Result<ModeState
 }
 
 /// 记录提交内容。
-pub fn record_submission(_session: &str, content: String) {
+pub fn record_submission(content: String) {
     with_state(|state| state.submitted = Some(content));
 }
 
@@ -422,45 +430,31 @@ mod tests {
         assert!(state.prompt_section().is_none());
     }
 
-    /// 回归：模式状态是**进程级**的，与 sessionId 无关。
+    /// 回归：模式状态是**进程级**的，不接受 sessionId。
     ///
     /// 早先按 sessionId 分会话存储，导致「已经进过模式，但工具侧用真实
     /// UUID 读不到」的错位；再加上宿主并非总会派发 SessionStart，恢复逻辑
-    /// 等于没跑。改为单例后，任何 sessionId 读到的都是同一份状态。
+    /// 等于没跑。改为单例后，整个进程只有一份状态。
     #[test]
-    fn state_is_process_wide_across_session_ids() {
+    fn state_is_process_wide() {
+        reset_state();
         store(ModeState {
             active: Some("test".into()),
             allowed_subagents: vec!["*".into()],
             ..Default::default()
         });
 
-        // 真实 UUID、空串、任意其他键都必须看到同一份状态。
-        for key in [
-            "01a278d2-7cc0-7363-9ad1-ea9e56da1faa",
-            "__default__",
-            "",
-            "some-other-session",
-        ] {
-            let got = snapshot(key);
-            assert_eq!(
-                got.active.as_deref(),
-                Some("test"),
-                "session `{key}` 未读到进程级状态"
-            );
-            assert!(
-                got.allows_subagent("worker", false),
-                "session `{key}` 白名单为空"
-            );
-        }
+        let got = snapshot();
+        assert_eq!(got.active.as_deref(), Some("test"));
+        assert!(got.allows_subagent("worker", false));
     }
 
-    /// 白名单随状态一起是进程级的：未进模式时按配置默认值判定。
+    /// 未进模式时按调用方给的默认值判定，不残留上一次的模式状态。
     #[test]
-    fn inactive_state_is_shared_too() {
+    fn inactive_state_falls_back_to_caller_default() {
+        reset_state();
         store(ModeState::default());
-        // 未激活时返回调用方给的默认值，而不是某个会话的残留。
-        assert!(snapshot("any").allows_subagent("worker", true));
-        assert!(!snapshot("any").allows_subagent("worker", false));
+        assert!(snapshot().allows_subagent("worker", true));
+        assert!(!snapshot().allows_subagent("worker", false));
     }
 }

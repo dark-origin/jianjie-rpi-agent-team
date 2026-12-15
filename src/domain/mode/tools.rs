@@ -11,7 +11,6 @@ use crate::domain::mode::config::Loaded;
 pub fn run_switch(
     params: &Value,
     host: &crate::infra::host::Host,
-    session: &str,
     cwd: Option<&std::path::Path>,
 ) -> Result<String, String> {
     let loaded = Loaded::load(cwd);
@@ -22,7 +21,7 @@ pub fn run_switch(
 
     match action {
         "list" => {
-            let current = super::state::snapshot(session);
+            let current = super::state::snapshot();
             let text = loaded.describe(current.active.as_deref());
             Ok(result(
                 text,
@@ -35,7 +34,7 @@ pub fn run_switch(
             ))
         }
         "exit" | "off" => {
-            let previous = super::state::exit(host, session)?;
+            let previous = super::state::exit(host)?;
             let text = match previous {
                 Some(mode) => format!("已退出模式 `{mode}`，工具集与前态已还原。"),
                 None => "当前没有激活的模式。".to_string(),
@@ -62,7 +61,7 @@ pub fn run_switch(
                 })?
                 .clone();
 
-            let switched = super::state::enter(host, session, &spec)?;
+            let switched = super::state::enter(host, &spec)?;
             let mut lines = Vec::new();
             if switched.changed {
                 lines.push(format!("已进入 **{}** 模式（{}）。", spec.label, spec.name));
@@ -108,14 +107,10 @@ pub fn run_switch(
 }
 
 /// `mode_current`：报告当前模式。
-pub fn run_current(
-    params: &Value,
-    session: &str,
-    cwd: Option<&std::path::Path>,
-) -> Result<String, String> {
+pub fn run_current(params: &Value, cwd: Option<&std::path::Path>) -> Result<String, String> {
     let _ = params;
     let loaded = Loaded::load(cwd);
-    let state = super::state::snapshot(session);
+    let state = super::state::snapshot();
 
     let Some(name) = state.active.as_deref() else {
         return Ok(result(
@@ -166,11 +161,10 @@ pub fn run_current(
 pub fn run_submit(
     params: &Value,
     host: &crate::infra::host::Host,
-    session: &str,
     cwd: Option<&std::path::Path>,
 ) -> Result<String, String> {
     let loaded = Loaded::load(cwd);
-    let state = super::state::snapshot(session);
+    let state = super::state::snapshot();
     let Some(name) = state.active.clone() else {
         return Err(format!(
             "`{SUBMIT_TOOL}` 只能在模式内使用；当前未进入任何模式。"
@@ -195,11 +189,11 @@ pub fn run_submit(
                     spec.submit.description.as_deref().unwrap_or("提交内容")
                 )
             })?;
-        super::state::record_submission(session, content.to_string());
+        super::state::record_submission(content.to_string());
         summary = Some(content.to_string());
     }
 
-    super::state::exit(host, session)?;
+    super::state::exit(host)?;
 
     let text = match &summary {
         Some(content) => {
@@ -218,9 +212,9 @@ pub fn run_submit(
     ))
 }
 
-/// 构造结果 JSON；复用 `tools` 层的实现，确保两边都带 `markdown: true`。
+/// 构造结果 JSON；实现在 `infra::payload`，与 tools 层共用同一份。
 fn result(text: String, details: Value) -> String {
-    crate::tools::payload(text, details)
+    crate::infra::payload::payload(text, details)
 }
 
 #[cfg(test)]

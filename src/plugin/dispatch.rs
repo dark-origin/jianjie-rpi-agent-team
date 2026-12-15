@@ -37,13 +37,11 @@ pub fn host() -> Option<Host> {
     *HOST.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// 从注入上下文取会话 id，并做与命令侧相同的归一化。
+/// 从注入上下文取会话 id，仅用于日志与错误信息。
 ///
-/// 归一化至关重要：宿主给命令与工具下发的 `sessionId` 不总是一致（无持久
-/// 会话时可能是 `ephemeral`，也可能缺失）。不统一就会导致「模式已进入但派发
-/// 被拒」这类状态错位。
+/// 模式状态与任务图都已改为进程级，sessionId **不再参与定位**。
 pub fn session_of(params: &serde_json::Value) -> String {
-    crate::runtime::session_key(tools::session_of(params).as_deref())
+    tools::session_of(params).unwrap_or_else(|| "__default__".to_string())
 }
 
 /// 构造某个工具的对宿主声明。

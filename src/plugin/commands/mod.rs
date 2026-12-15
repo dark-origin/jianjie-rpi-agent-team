@@ -11,24 +11,21 @@ use crate::tools;
 /// `mode_switch`：进入 / 退出 / 列出模式。
 pub fn run_mode_switch(params: &Value) -> Result<String, String> {
     let host = super::dispatch::host().ok_or("宿主运行时不可用")?;
-    let session = super::dispatch::session_of(params);
     let cwd = tools::cwd_of(params);
-    crate::domain::mode::tools::run_switch(params, &host, &session, cwd.as_deref())
+    crate::domain::mode::tools::run_switch(params, &host, cwd.as_deref())
 }
 
 /// `mode_current`：报告当前模式。
 pub fn run_mode_current(params: &Value) -> Result<String, String> {
-    let session = super::dispatch::session_of(params);
     let cwd = tools::cwd_of(params);
-    crate::domain::mode::tools::run_current(params, &session, cwd.as_deref())
+    crate::domain::mode::tools::run_current(params, cwd.as_deref())
 }
 
 /// `mode_submit`：统一退出工具。
 pub fn run_mode_submit(params: &Value, _slot: &std::sync::Arc<Slot>) -> Result<String, String> {
     let host = super::dispatch::host().ok_or("宿主运行时不可用")?;
-    let session = super::dispatch::session_of(params);
     let cwd = tools::cwd_of(params);
-    crate::domain::mode::tools::run_submit(params, &host, &session, cwd.as_deref())
+    crate::domain::mode::tools::run_submit(params, &host, cwd.as_deref())
 }
 
 /// 截断文本，保留前 `limit` 个字符。
@@ -55,15 +52,6 @@ fn mode_command(args_json, out, _owner) {
     let message = match super::dispatch::host() {
         None => "宿主运行时不可用".to_string(),
         Some(host) => {
-            // 与工具侧走同一个归一化函数：`ephemeral` 与缺失值都归为
-            // `__default__`，否则命令写入与工具校验会落在不同会话键上。
-            let session = crate::runtime::session_key(
-                envelope
-                    .get("__rpi")
-                    .and_then(|c| c.get("sessionId"))
-                    .and_then(serde_json::Value::as_str),
-            );
-
             let mut parts = args.splitn(2, char::is_whitespace);
             let first = parts.next().unwrap_or("").to_lowercase();
             let rest = parts.next().unwrap_or("").trim().to_string();
@@ -71,17 +59,17 @@ fn mode_command(args_json, out, _owner) {
             match first.as_str() {
                 "" | "list" | "ls" => {
                     let loaded = Loaded::load(None);
-                    let snapshot = state::snapshot(&session);
+                    let snapshot = state::snapshot();
                     loaded.describe(snapshot.active.as_deref())
                 }
-                "exit" | "off" | "none" => match state::exit(&host, &session) {
+                "exit" | "off" | "none" => match state::exit(&host) {
                     Ok(Some(mode)) => format!("已退出模式 `{mode}`，工具集已还原。"),
                     Ok(None) => "当前没有激活的模式。".to_string(),
                     Err(err) => format!("退出失败：{err}"),
                 },
                 "show" | "current" | "status" => {
                     let loaded = Loaded::load(None);
-                    let snapshot = state::snapshot(&session);
+                    let snapshot = state::snapshot();
                     match snapshot.active.as_deref() {
                         Some(name) => {
                             let label = loaded.modes.get(name).map_or(name, |s| s.label.as_str());
@@ -106,7 +94,7 @@ fn mode_command(args_json, out, _owner) {
                                 )
                             }
                         }
-                        Some(spec) => match state::enter(&host, &session, spec) {
+                        Some(spec) => match state::enter(&host, spec) {
                             Ok(switched) => {
                                 let mut text = if switched.changed {
                                     format!("已进入 **{}** 模式。", spec.label)
@@ -168,16 +156,16 @@ fn agents_command(args_json, out, _owner) {
         .trim()
         .to_lowercase();
 
-    let session = crate::runtime::session_key(
-        envelope
-            .get("__rpi")
-            .and_then(|c| c.get("sessionId"))
-            .and_then(serde_json::Value::as_str),
-    );
+    let session = envelope
+        .get("__rpi")
+        .and_then(|c| c.get("sessionId"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("__default__")
+        .to_string();
     // 命令回调没有注入 cwd，用进程当前目录作为项目根。
     let cwd = std::env::current_dir().ok();
     let loaded = Loaded::load(cwd.as_deref());
-    let active = state::snapshot(&session).active;
+    let active = state::snapshot().active;
 
     let message = match args.as_str() {
         "" | "list" | "ls" | "all" => {

@@ -5,7 +5,6 @@
 
 pub mod progress;
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -93,46 +92,30 @@ impl Slot {
 /// 所有工具的句柄表（进程级共享，句柄本身唯一）。
 pub static HANDLES: ToolHandles<Arc<Slot>> = ToolHandles::new();
 
-/// 每个会话一张任务图；session 变化时重置。
+/// 任务图：整个进程共享一张。
+///
+/// # 为什么是进程级
+///
+/// 早先按 `sessionId` 分图，出现了与模式状态完全同类的错位：命令侧与工具侧
+/// 拿到的 `sessionId` 可能不同（真实 UUID / `ephemeral` / 缺失），于是
+/// `agent_plan set` 建好的图，`agent_dispatch` 读不到，报「任务图为空」。
+///
+/// 与模式状态同理——**一个 rpi 进程同一时刻只可能有一张在跑的图**：节点状态、
+/// 运行标记、波次抢占都是进程级资源。分会话存储没有收益，只会制造键不匹配。
 #[derive(Default)]
-pub struct SessionGraph {
-    pub session: Option<String>,
+pub struct GraphSlot {
     pub graph: crate::domain::graph::Graph,
 }
 
-/// 会话图注册表。
-pub static GRAPHS: Mutex<Option<BTreeMap<String, SessionGraph>>> = Mutex::new(None);
+/// 进程级任务图。
+static GRAPH: Mutex<Option<GraphSlot>> = Mutex::new(None);
 
-/// 会话键：无会话 id 时退化为单一键，保证旧宿主仍可用。
+/// 在全局任务图上做一次读改写。
 ///
-/// # 为什么要归一化 `ephemeral`
-///
-/// 宿主对**无持久会话**的场景会下发 `sessionId = "ephemeral"`，但命令回调
-/// 与工具回调并不总是拿到同一个值：`/mode` 命令可能拿到真实 sessionId，
-/// 而 `agent_task` 拿到 `ephemeral`（或反之）。两者一旦不同，模式写入与
-/// 白名单校验就落在两个不同的键上，表现出来就是「明明进了编排模式，派发却
-/// 报白名单为空」。
-///
-/// 这些无标识的会话本就不该区分，统一归为 `__default__` 后，命令与工具
-/// 必然命中同一份状态。
-pub fn session_key(session: Option<&str>) -> String {
-    match session.map(str::trim) {
-        None | Some("") | Some("ephemeral") => "__default__".to_string(),
-        Some(other) => other.to_string(),
-    }
-}
-
-/// 在会话作用域内操作图。
-pub fn with_graph<R>(session: Option<&str>, f: impl FnOnce(&mut SessionGraph) -> R) -> R {
-    let key = session_key(session);
-    let mut guard = GRAPHS.lock().unwrap_or_else(|p| p.into_inner());
-    let map = guard.get_or_insert_with(BTreeMap::new);
-    let entry = map.entry(key.clone()).or_default();
-    // 记录本图所属会话，供排错与 stale 校验使用。
-    if entry.session.as_deref() != Some(key.as_str()) {
-        entry.session = Some(key);
-    }
-    f(entry)
+/// `session` 参数保留以兼容既有调用方，**不参与定位**。
+pub fn with_graph<R>(_session: Option<&str>, f: impl FnOnce(&mut GraphSlot) -> R) -> R {
+    let mut guard = GRAPH.lock().unwrap_or_else(|p| p.into_inner());
+    f(guard.get_or_insert_with(GraphSlot::default))
 }
 
 /// 新建并登记一次调用的句柄。
@@ -146,25 +129,6 @@ pub fn spawn_slot() -> (StepHandle, Arc<Slot>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 缺失、空串、`ephemeral` 都必须归为同一个键。
-    ///
-    /// 这是「进了模式但派发说白名单为空」的根因回归测试：宿主给命令与工具
-    /// 下发的 sessionId 不一致时，两边必须落到同一个状态桶里。
-    #[test]
-    fn session_key_normalizes_identity_less_sessions() {
-        assert_eq!(session_key(None), "__default__");
-        assert_eq!(session_key(Some("")), "__default__");
-        assert_eq!(session_key(Some("   ")), "__default__");
-        assert_eq!(session_key(Some("ephemeral")), "__default__");
-    }
-
-    /// 真实会话 id 必须原样保留，否则不同会话会互相覆盖状态。
-    #[test]
-    fn session_key_keeps_real_ids() {
-        let id = "01a278d2-7cc0-7363-9ad1-ea9e56da1faa";
-        assert_eq!(session_key(Some(id)), id);
-    }
 
     /// 回归：终态必须幂等。宿主多次 poll 时，第二次不能谎报「还在运行」，
     /// 否则结果会丢，界面表现为「工具成功但内容为空」。

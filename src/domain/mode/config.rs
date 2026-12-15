@@ -203,22 +203,30 @@ impl Loaded {
     }
 
     /// 交叉校验：模式引用的角色是否存在、是否含退出工具。
+    /// 交叉校验入口：拆成三个独立检查，各自负责一类错误。
     fn validate(&mut self) {
-        let role_names: Vec<String> = self.roles.keys().cloned().collect();
-        let mode_names: Vec<String> = self.modes.keys().cloned().collect();
+        self.validate_submit_tool();
+        self.validate_subagent_refs();
+        self.validate_default_mode();
+    }
 
+    /// 每个模式的工具列表都必须含退出工具，否则进去出不来。
+    fn validate_submit_tool(&mut self) {
+        let submit = crate::domain::mode::constants::SUBMIT_TOOL;
         for mode in self.modes.values() {
-            if !mode
-                .tools
-                .iter()
-                .any(|t| t == crate::domain::mode::constants::SUBMIT_TOOL)
-            {
+            if !mode.tools.iter().any(|t| t == submit) {
                 self.errors.push(format!(
-                    "模式 `{}` 的工具列表缺少 `{}`，进入后无法退出",
-                    mode.name,
-                    crate::domain::mode::constants::SUBMIT_TOOL
+                    "模式 `{}` 的工具列表缺少 `{submit}`，进入后无法退出",
+                    mode.name
                 ));
             }
+        }
+    }
+
+    /// 模式引用的角色必须真实存在（`*` 表示全部，跳过）。
+    fn validate_subagent_refs(&mut self) {
+        let role_names: Vec<String> = self.roles.keys().cloned().collect();
+        for mode in self.modes.values() {
             for role in &mode.allowed_subagents {
                 if role == "*" {
                     continue;
@@ -231,9 +239,12 @@ impl Loaded {
                 }
             }
         }
+    }
 
+    /// `config.json` 的默认模式必须真实存在。
+    fn validate_default_mode(&mut self) {
         if let Some(default) = &self.config.modes.default {
-            if !mode_names.contains(default) {
+            if !self.modes.contains_key(default) {
                 self.errors.push(format!(
                     "config.json 的 modes.default 指向不存在的模式 `{default}`"
                 ));
