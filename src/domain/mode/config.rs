@@ -519,4 +519,56 @@ mod tests {
             None => println!("未找到 orchestrator（可能 home 目录不同）"),
         }
     }
+
+    /// test 模式必须能解析，且开放全部关键能力。
+    ///
+    /// 它是扩展自测用的「全开」模式：工具缺失会让验证链断掉，
+    /// 因此这里逐项断言关键工具都在。
+    #[test]
+    fn test_mode_opens_full_toolset() {
+        let Some(home) = crate::infra::paths::agent_home() else {
+            return;
+        };
+        if !home.join("agent-team").is_dir() {
+            return;
+        }
+        let loaded = Loaded::load(None);
+        let Some(spec) = loaded.modes.get("test") else {
+            return; // 该模式只在用户目录存在时校验
+        };
+        for tool in [
+            "read",
+            "bash",
+            "edit",
+            "write",
+            "powershell",
+            "agent_task",
+            "agent_plan",
+            "agent_dispatch",
+            "agent_roles",
+            "mode_switch",
+            "mode_current",
+            "mode_submit",
+            "ask_user",
+            "codemode",
+            "code_lens",
+            "websearch",
+            "webfetch",
+        ] {
+            assert!(
+                spec.tools.iter().any(|t| t == tool),
+                "test 模式缺少工具 `{tool}`"
+            );
+        }
+        // 全角色可派发。
+        assert!(spec.allows_subagent("coder"));
+        assert!(spec.allows_subagent("reviewer"));
+        // 第三方编排工具不应混入，避免两套 dispatch 语义打架。
+        for excluded in ["subagent", "delegate_task"] {
+            assert!(
+                !spec.tools.iter().any(|t| t == excluded),
+                "test 模式不应包含 `{excluded}`"
+            );
+        }
+    }
 }

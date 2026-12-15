@@ -626,9 +626,16 @@ pub fn run_roles(params: &Value) -> Result<String, String> {
     let cwd = cwd_of(params);
     let loaded = Loaded::load(cwd.as_deref());
 
-    // 新目录（roles/*.md）优先；旧目录（agent-team/*.md）作为补充。
+    // 新目录（roles/*.md）优先；旧目录（agent-team/<role>.md）作为补充。
+    //
+    // 再套一层 `loaded.modes` 过滤：即便 `list_roles` 已经跳过 `modes/`，
+    // 项目级 preset 目录仍可能与某个模式同名，这里兜住，避免把模式名
+    // 报成「提示词缺失的角色」。
     let mut names: Vec<String> = loaded.roles.keys().cloned().collect();
     for name in roles::list_roles(cwd.as_deref()) {
+        if loaded.modes.contains_key(&name) {
+            continue;
+        }
         if !names.contains(&name) {
             names.push(name);
         }

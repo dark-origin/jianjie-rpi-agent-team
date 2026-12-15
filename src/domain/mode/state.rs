@@ -76,24 +76,52 @@ impl ModeState {
     }
 }
 
-/// 进程级的每会话状态。
-static STATES: Mutex<Option<std::collections::BTreeMap<String, ModeState>>> = Mutex::new(None);
+/// 进程级的模式状态。
+///
+/// # 为什么是进程级而不是会话级
+///
+/// 早先按 `sessionId` 分会话存储，结果连续踩了三类坑：
+///
+/// 1. `restore` 由 `SessionStart` / `SessionTree` 事件驱动，而事件处理器拿不到
+///    `sessionId`，只能写死 `"__default__"`；工具侧却用真实 UUID 读取，两边
+///    永远对不上。
+/// 2. 宿主在某些会话形态下**根本不派发**这两个事件（实测日志里
+///    `session.event` 只在早期几次会话出现过），恢复逻辑等于没跑。
+/// 3. 即使广播到已存在的桶，真实 UUID 的桶往往是**之后**才被创建的，
+///    新建时拿到的是空状态。
+///
+/// 而模式本身的性质决定了它不该分会话：**一个 rpi 进程同一时刻只可能处于
+/// 一个模式**——工具集与系统提示词都是进程级资源。分会话存储没有收益，
+/// 只会持续产生这类状态错位。
+///
+/// 因此状态改为进程级单例。`session` 参数仍然保留在各函数签名里，是为了
+/// 不破坏调用方与将来的多会话扩展，但**不再参与定位**。
+static STATE: Mutex<Option<ModeState>> = Mutex::new(None);
 
-fn with_state<R>(session: &str, f: impl FnOnce(&mut ModeState) -> R) -> R {
-    let mut guard = STATES.lock().unwrap_or_else(|p| p.into_inner());
-    let map = guard.get_or_insert_with(std::collections::BTreeMap::new);
-    f(map.entry(session.to_string()).or_default())
+/// 在全局状态上做一次读改写。
+fn with_state<R>(f: impl FnOnce(&mut ModeState) -> R) -> R {
+    let mut guard = STATE.lock().unwrap_or_else(|p| p.into_inner());
+    f(guard.get_or_insert_with(ModeState::default))
 }
 
-/// 读取某会话的模式状态副本。
-pub fn snapshot(session: &str) -> ModeState {
-    with_state(session, |state| state.clone())
+/// 读取当前模式状态副本。
+///
+/// `session` 保留以兼容既有调用方，实际不参与定位（见 [`STATE`] 的说明）。
+pub fn snapshot(_session: &str) -> ModeState {
+    with_state(|state| state.clone())
 }
 
-fn store(session: &str, next: ModeState) {
-    with_state(session, |state| *state = next);
+/// 覆盖当前模式状态。
+fn store(next: ModeState) {
+    with_state(|state| *state = next);
 }
 
+/// 兼容旧调用点的别名：状态已是进程级，无需广播。
+///
+/// 保留它只为让 [`restore`] 的意图（把分支里的状态写回运行时）读起来清晰。
+fn store_all(next: ModeState) {
+    store(next);
+}
 /// 切换结果。
 pub struct Switched {
     pub mode: String,
@@ -153,7 +181,7 @@ pub fn enter(host: &Host, session: &str, spec: &ModeSpec) -> Result<Switched, St
         previous: Some(previous),
         submitted: None,
     };
-    store(session, next.clone());
+    store(next.clone());
     let _ = host.append_entry(ENTRY, serde_json::to_value(&next).unwrap_or(Value::Null));
     let _ = host.set_status(STATUS_KEY, &format!("模式: {}", spec.label));
 
@@ -178,14 +206,14 @@ pub fn exit(host: &Host, session: &str) -> Result<Option<String>, String> {
     }
 
     let next = ModeState::default();
-    store(session, next.clone());
+    store(next.clone());
     let _ = host.append_entry(ENTRY, serde_json::to_value(&next).unwrap_or(Value::Null));
     let _ = host.set_status(STATUS_KEY, "");
     Ok(Some(mode))
 }
 
 /// 从会话分支恢复状态。
-pub fn restore(host: &Host, session: &str, loaded: &Loaded) -> Result<ModeState, String> {
+pub fn restore(host: &Host, _session: &str, loaded: &Loaded) -> Result<ModeState, String> {
     let entries = host.branch_entries(ENTRY)?;
     let latest = entries
         .iter()
@@ -211,7 +239,7 @@ pub fn restore(host: &Host, session: &str, loaded: &Loaded) -> Result<ModeState,
             None => {
                 // 模式文件已被删除，退回未激活状态。
                 let next = ModeState::default();
-                store(session, next.clone());
+                store_all(next.clone());
                 let _ =
                     host.append_entry(ENTRY, serde_json::to_value(&next).unwrap_or(Value::Null));
                 let _ = host.set_status(STATUS_KEY, "");
@@ -220,13 +248,15 @@ pub fn restore(host: &Host, session: &str, loaded: &Loaded) -> Result<ModeState,
         }
     }
 
-    store(session, restored.clone());
+    // 广播到所有会话桶：事件处理器拿不到 sessionId，只写单个键会导致
+    // 工具侧（用真实 UUID）读不到状态，进而误报白名单为空。
+    store_all(restored.clone());
     Ok(restored)
 }
 
 /// 记录提交内容。
-pub fn record_submission(session: &str, content: String) {
-    with_state(session, |state| state.submitted = Some(content));
+pub fn record_submission(_session: &str, content: String) {
+    with_state(|state| state.submitted = Some(content));
 }
 
 /// 生成注入用的提示词段。
@@ -390,5 +420,47 @@ mod tests {
             ..Default::default()
         };
         assert!(state.prompt_section().is_none());
+    }
+
+    /// 回归：模式状态是**进程级**的，与 sessionId 无关。
+    ///
+    /// 早先按 sessionId 分会话存储，导致「已经进过模式，但工具侧用真实
+    /// UUID 读不到」的错位；再加上宿主并非总会派发 SessionStart，恢复逻辑
+    /// 等于没跑。改为单例后，任何 sessionId 读到的都是同一份状态。
+    #[test]
+    fn state_is_process_wide_across_session_ids() {
+        store(ModeState {
+            active: Some("test".into()),
+            allowed_subagents: vec!["*".into()],
+            ..Default::default()
+        });
+
+        // 真实 UUID、空串、任意其他键都必须看到同一份状态。
+        for key in [
+            "01a278d2-7cc0-7363-9ad1-ea9e56da1faa",
+            "__default__",
+            "",
+            "some-other-session",
+        ] {
+            let got = snapshot(key);
+            assert_eq!(
+                got.active.as_deref(),
+                Some("test"),
+                "session `{key}` 未读到进程级状态"
+            );
+            assert!(
+                got.allows_subagent("worker", false),
+                "session `{key}` 白名单为空"
+            );
+        }
+    }
+
+    /// 白名单随状态一起是进程级的：未进模式时按配置默认值判定。
+    #[test]
+    fn inactive_state_is_shared_too() {
+        store(ModeState::default());
+        // 未激活时返回调用方给的默认值，而不是某个会话的残留。
+        assert!(snapshot("any").allows_subagent("worker", true));
+        assert!(!snapshot("any").allows_subagent("worker", false));
     }
 }

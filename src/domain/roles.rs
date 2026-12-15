@@ -113,7 +113,25 @@ fn read_first(
     None
 }
 
+/// 存放模式定义的子目录名；它不是 preset，不应被当成角色来源。
+pub const MODES_DIR_NAME: &str = "modes";
+
 /// 列出搜索根内可用的角色名（去重、排序）。
+///
+/// # 为什么要排除 `modes/`
+///
+/// 搜索根布局是：
+///
+/// ```text
+/// agent-team/
+/// ├── roles/      ← 角色
+/// ├── modes/      ← 模式（不是角色）
+/// └── <preset>/   ← preset 子目录，展开一层
+/// ```
+///
+/// 早期实现把**任意**子目录都当 preset 展开，于是 `modes/build.md` 被读成
+/// 角色 `build`，在 `agent_roles` 里显示为「提示词缺失」——那是名字错位，
+/// 不是真的缺文件。这里显式跳过 `modes/`，让角色列表只含真实角色。
 pub fn list_roles(cwd: Option<&Path>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for root in search_roots(cwd) {
@@ -123,6 +141,10 @@ pub fn list_roles(cwd: Option<&Path>) -> Vec<String> {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
+                // 模式目录不是 preset，跳过整棵子树。
+                if path.file_name().and_then(|n| n.to_str()) == Some(MODES_DIR_NAME) {
+                    continue;
+                }
                 // preset 子目录：展开一层。
                 if let Ok(inner) = fs::read_dir(&path) {
                     for item in inner.flatten() {
@@ -211,5 +233,47 @@ mod tests {
             Some("coder")
         );
         assert_eq!(role_from_path(Path::new("/tmp/notes.txt")), None);
+    }
+
+    /// 回归：`modes/` 目录不是 preset，不能被当成角色来源。
+    ///
+    /// 早期把任意子目录都当 preset 展开，导致 `agent_roles` 把模式名
+    /// （build / plan / research / orchestrator / test）列成「提示词缺失
+    /// 的角色」，误导使用者以为存在同名角色。
+    #[test]
+    fn list_roles_excludes_modes_directory() {
+        let Some(home) = crate::infra::paths::agent_home() else {
+            return;
+        };
+        let team = home.join(TEAM_DIR_NAME);
+        if !team.join(MODES_DIR_NAME).is_dir() {
+            return;
+        }
+        // 取一个确实存在于 modes/ 的模式名，它不应出现在角色列表里。
+        let loaded = crate::domain::mode::config::Loaded::load(None);
+        let Some(mode_name) = loaded.modes.keys().next() else {
+            return;
+        };
+        let names = list_roles(None);
+        assert!(
+            !names.contains(mode_name),
+            "模式 `{mode_name}` 被当成了角色：{names:?}"
+        );
+    }
+
+    /// 真实角色必须仍然被列出，过滤不能误伤。
+    #[test]
+    fn list_roles_still_finds_real_roles() {
+        let Some(home) = crate::infra::paths::agent_home() else {
+            return;
+        };
+        if !home.join(TEAM_DIR_NAME).join("roles").is_dir() {
+            return;
+        }
+        let names = list_roles(None);
+        assert!(
+            names.contains(&"worker".to_string()),
+            "缺少真实角色 worker：{names:?}"
+        );
     }
 }
