@@ -9,10 +9,13 @@
 
 mod abi;
 mod config;
+mod frontmatter;
 mod graph;
 mod host;
+mod mode_config;
+mod mode_state;
+mod mode_tools;
 mod progress;
-mod role_state;
 mod roles;
 mod runtime;
 mod spawn;
@@ -32,13 +35,14 @@ use host::Host;
 use runtime::Slot;
 
 /// 工具名，与 `executors()` 顺序一一对应。
-const TOOL_NAMES: [&str; 6] = [
+const TOOL_NAMES: [&str; 7] = [
     "agent_task",
     "agent_plan",
     "agent_dispatch",
     "agent_roles",
-    "agent_switch",
-    "agent_current",
+    "mode_switch",
+    "mode_current",
+    "mode_submit",
 ];
 
 /// 进程级的宿主通道（每个注册一份即可；切换角色只需要它）。
@@ -81,8 +85,9 @@ fn start(
             "agent_plan" => tools::run_plan(&value),
             "agent_dispatch" => tools::run_dispatch(&value, &worker),
             "agent_roles" => tools::run_roles(&value),
-            "agent_switch" => run_switch(&value),
-            "agent_current" => run_current(&value),
+            "mode_switch" => run_mode_switch(&value),
+            "mode_current" => run_mode_current(&value),
+            "mode_submit" => run_mode_submit(&value, &worker),
             other => Err(format!("未知工具: {other}")),
         };
         match outcome {
@@ -93,95 +98,30 @@ fn start(
     handle
 }
 
-/// `agent_switch`：切换主 Agent 角色。
-fn run_switch(params: &serde_json::Value) -> Result<String, String> {
+/// `mode_switch`：进入 / 退出 / 列出模式。
+fn run_mode_switch(params: &serde_json::Value) -> Result<String, String> {
     let host = host().ok_or("宿主运行时不可用")?;
     let session = session_of(params);
     let cwd = tools::cwd_of(params);
-
-    let action = params
-        .get("action")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("switch");
-
-    if action == "exit" || action == "off" {
-        let previous = role_state::exit(&host, &session)?;
-        let text = match previous {
-            Some(role) => format!("已退出角色 `{role}`，工具集与前态已还原。"),
-            None => "当前没有激活的角色。".to_string(),
-        };
-        return Ok(result(text, serde_json::json!({ "active": null })));
-    }
-
-    if action == "list" {
-        let text = role_state::describe_roles(cwd.as_deref());
-        return Ok(result(text, serde_json::json!({ "action": "list" })));
-    }
-
-    let role = params
-        .get("role")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|r| !r.is_empty())
-        .ok_or("需要 role 参数（或 action=exit / list）")?;
-
-    let switched = role_state::switch_to(&host, &session, role, cwd.as_deref())?;
-
-    let mut lines = Vec::new();
-    if switched.changed {
-        lines.push(format!("已切换主 Agent 角色为 `{}`。", switched.role));
-    } else {
-        lines.push(format!("当前已经是 `{}` 角色。", switched.role));
-    }
-    lines.push(format!(
-        "提示词：{}",
-        if switched.prompt_found {
-            "已注入"
-        } else {
-            "缺失（仅有工具/模型生效）"
-        }
-    ));
-    if let Some(model) = &switched.model_changed {
-        lines.push(format!("模型：{model}"));
-    }
-    for warning in &switched.warnings {
-        lines.push(format!("注意：{warning}"));
-    }
-    lines.push("用 `agent_switch action=exit` 或 `/role exit` 还原。".to_string());
-
-    Ok(result(
-        lines.join("\n"),
-        serde_json::json!({
-            "active": switched.role,
-            "changed": switched.changed,
-            "promptFound": switched.prompt_found,
-            "modelChanged": switched.model_changed,
-            "warnings": switched.warnings,
-        }),
-    ))
+    mode_tools::run_switch(params, &host, &session, cwd.as_deref())
 }
 
-/// `agent_current`：查看当前角色。
-fn run_current(params: &serde_json::Value) -> Result<String, String> {
+/// `mode_current`：报告当前模式。
+fn run_mode_current(params: &serde_json::Value) -> Result<String, String> {
     let session = session_of(params);
-    let state = role_state::snapshot(&session);
-    let text = match state.active.as_deref() {
-        Some(role) => format!(
-            "当前角色：`{role}`\n提示词：{}\n可用 {action} 切换。",
-            if state.prompt.is_some() { "已注入" } else { "缺失" },
-            action = "agent_switch"
-        ),
-        None => "当前未切换角色，使用原生主 Agent。用 `agent_switch role=<角色名>` 切换。"
-            .to_string(),
-    };
-    Ok(result(
-        text,
-        serde_json::json!({ "active": state.active, "hasPrompt": state.prompt.is_some() }),
-    ))
+    let cwd = tools::cwd_of(params);
+    mode_tools::run_current(params, &session, cwd.as_deref())
 }
 
-fn result(text: String, details: serde_json::Value) -> String {
-    serde_json::json!({ "content": [{ "text": text }], "details": details }).to_string()
+/// `mode_submit`：统一退出工具。
+fn run_mode_submit(
+    params: &serde_json::Value,
+    slot: &std::sync::Arc<Slot>,
+) -> Result<String, String> {
+    let host = host().ok_or("宿主运行时不可用")?;
+    let session = session_of(params);
+    let cwd = tools::cwd_of(params);
+    mode_tools::run_submit(params, slot, &host, &session, cwd.as_deref())
 }
 
 extern "C" fn execute_task(
@@ -212,19 +152,26 @@ extern "C" fn execute_roles(
 ) -> StepHandle {
     start("agent_roles", params, free_params)
 }
-extern "C" fn execute_switch(
+extern "C" fn execute_mode_switch(
     _: StbStringRef,
     params: StbString,
     free_params: Option<rpi_plugin_sdk::FreeStringFn>,
 ) -> StepHandle {
-    start("agent_switch", params, free_params)
+    start("mode_switch", params, free_params)
 }
-extern "C" fn execute_current(
+extern "C" fn execute_mode_current(
     _: StbStringRef,
     params: StbString,
     free_params: Option<rpi_plugin_sdk::FreeStringFn>,
 ) -> StepHandle {
-    start("agent_current", params, free_params)
+    start("mode_current", params, free_params)
+}
+extern "C" fn execute_mode_submit(
+    _: StbStringRef,
+    params: StbString,
+    free_params: Option<rpi_plugin_sdk::FreeStringFn>,
+) -> StepHandle {
+    start("mode_submit", params, free_params)
 }
 
 extern "C" fn poll(
@@ -264,9 +211,10 @@ extern "C" fn destroy(handle: StepHandle) {
     runtime::HANDLES.remove(handle);
 }
 
-// `/role` 命令：`/role`（列角色）、`/role <name>`（切换）、`/role exit`、`/role list`。
+// `/mode` 命令：`/mode`（列模式）、`/mode <name>`（进入）、`/mode <name> <文本>`
+// （进入并自动提交请求）、`/mode exit`。
 rpi_plugin_sdk::string_handler! {
-fn role_command(args_json, out, _owner) {
+fn mode_command(args_json, out, _owner) {
     let envelope: serde_json::Value =
         serde_json::from_str(args_json).unwrap_or(serde_json::Value::Null);
     let args = envelope
@@ -285,38 +233,82 @@ fn role_command(args_json, out, _owner) {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("__default__")
                 .to_string();
-            let first = args.split_whitespace().next().unwrap_or("").to_lowercase();
+
+            let mut parts = args.splitn(2, char::is_whitespace);
+            let first = parts.next().unwrap_or("").to_lowercase();
+            let rest = parts.next().unwrap_or("").trim().to_string();
+
             match first.as_str() {
-                "" | "list" | "ls" => role_state::describe_roles(None),
-                "exit" | "off" | "none" => match role_state::exit(&host, &session) {
-                    Ok(Some(role)) => format!("已退出角色 `{role}`。"),
-                    Ok(None) => "当前没有激活的角色。".to_string(),
+                "" | "list" | "ls" => {
+                    let loaded = mode_config::Loaded::load(None);
+                    let state = mode_state::snapshot(&session);
+                    loaded.describe(state.active.as_deref())
+                }
+                "exit" | "off" | "none" => match mode_state::exit(&host, &session) {
+                    Ok(Some(mode)) => format!("已退出模式 `{mode}`，工具集已还原。"),
+                    Ok(None) => "当前没有激活的模式。".to_string(),
                     Err(err) => format!("退出失败：{err}"),
                 },
-                "show" | "current" => {
-                    let state = role_state::snapshot(&session);
-                    match state.active {
-                        Some(role) => format!("当前角色：`{role}`"),
-                        None => "当前未切换角色。".to_string(),
+                "show" | "current" | "status" => {
+                    let loaded = mode_config::Loaded::load(None);
+                    let state = mode_state::snapshot(&session);
+                    match state.active.as_deref() {
+                        Some(name) => {
+                            let label = loaded.modes.get(name).map_or(name, |s| s.label.as_str());
+                            format!("当前模式：**{label}**（{name}）")
+                        }
+                        None => "当前未进入任何模式，使用原生主 Agent。".to_string(),
                     }
                 }
-                name => match role_state::switch_to(&host, &session, name, None) {
-                    Ok(switched) => {
-                        let mut text = if switched.changed {
-                            format!("已切换主 Agent 角色为 `{}`。", switched.role)
-                        } else {
-                            format!("当前已经是 `{}`。", switched.role)
-                        };
-                        if !switched.prompt_found {
-                            text.push_str("\n注意：该角色没有提示词文件。");
+                name => {
+                    let loaded = mode_config::Loaded::load(None);
+                    match loaded.modes.get(name) {
+                        None => {
+                            let available: Vec<&str> =
+                                loaded.modes.keys().map(String::as_str).collect();
+                            if available.is_empty() {
+                                "未发现任何模式。请把 `<name>.md` 放进 agent-team/modes/。"
+                                    .to_string()
+                            } else {
+                                format!(
+                                    "模式 `{name}` 不存在。可用：{}",
+                                    available.join("、")
+                                )
+                            }
                         }
-                        for warning in &switched.warnings {
-                            text.push_str(&format!("\n注意：{warning}"));
-                        }
-                        text
+                        Some(spec) => match mode_state::enter(&host, &session, spec) {
+                            Ok(switched) => {
+                                let mut text = if switched.changed {
+                                    format!("已进入 **{}** 模式。", spec.label)
+                                } else {
+                                    format!("当前已经是 **{}** 模式。", spec.label)
+                                };
+                                for warning in &switched.warnings {
+                                    text.push_str(&format!("\n注意：{warning}"));
+                                }
+                                // 带文本时自动提交请求，一步开工。
+                                if !rest.is_empty() {
+                                    if let Some(host_api) = host_api_user_message() {
+                                        let prompt = format!(
+                                            "（已进入 {} 模式）\n\n{rest}",
+                                            spec.label
+                                        );
+                                        match host_api(&host, prompt) {
+                                            Ok(()) => text.push_str(&format!(
+                                                "\n已提交请求：{}",
+                                                truncate(&rest, 60)
+                                            )),
+                                            Err(err) => text
+                                                .push_str(&format!("\n提交请求失败：{err}")),
+                                        }
+                                    }
+                                }
+                                text
+                            }
+                            Err(err) => format!("进入失败：{err}"),
+                        },
                     }
-                    Err(err) => format!("切换失败：{err}"),
-                },
+                }
             }
         }
     };
@@ -326,7 +318,7 @@ fn role_command(args_json, out, _owner) {
             serde_json::json!({
                 "kind": "message",
                 "text": message,
-                "details": { "kind": "agent-role" }
+                "details": { "kind": "agent-mode" }
             })
             .to_string(),
         );
@@ -335,12 +327,26 @@ fn role_command(args_json, out, _owner) {
 }
 }
 
-// `before_agent_start`：把当前角色提示词并入系统提示词。
+fn truncate(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    format!("{}…", text.chars().take(limit).collect::<String>())
+}
+
+/// 把文本作为用户消息发给主 Agent（对应 `SendUserMessage`）。
+fn host_api_user_message() -> Option<impl Fn(&Host, String) -> Result<(), String>> {
+    Some(|host: &Host, text: String| {
+        host.send_user_message(&text)
+    })
+}
+
+// `before_agent_start`：把当前模式提示词并入系统提示词。
 //
 // 契约是「替换」：读 `event.systemPrompt`，返回拼接后的完整提示词；不改则返回 `{}`。
 rpi_plugin_sdk::string_handler! {
 fn on_before_agent_start(event_json, out, _owner) {
-    // 子进程里不注入：子代理有自己的角色提示词，再注入主角色会串味。
+    // 子进程里不注入：子代理有自己的角色提示词，再注入主模式会串味。
     if std::env::var(spawn::SUBAGENT_ENV).is_ok() {
         if out.is_available() {
             out.write("{}".to_string());
@@ -359,7 +365,7 @@ fn on_before_agent_start(event_json, out, _owner) {
         .and_then(|c| c.get("sessionId"))
         .and_then(serde_json::Value::as_str)
         .unwrap_or("__default__");
-    let state = role_state::snapshot(session);
+    let state = mode_state::snapshot(session);
     let Some(section) = state.prompt_section() else {
         if out.is_available() {
             out.write("{}".to_string());
@@ -372,13 +378,15 @@ fn on_before_agent_start(event_json, out, _owner) {
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
     // 已经注入过就不重复叠加。
-    if base.contains("## 当前主 Agent 角色：") {
+    if base.contains("## 当前模式：") {
         if out.is_available() {
             out.write("{}".to_string());
         }
         return 0;
     }
-    let next = format!("{base}\n\n{section}");
+
+    let inject_as = state.inject_as.unwrap_or_default();
+    let next = mode_state::merge_prompt(base, section, inject_as);
     if out.is_available() {
         out.write(serde_json::json!({ "systemPrompt": next }).to_string());
     }
@@ -386,12 +394,13 @@ fn on_before_agent_start(event_json, out, _owner) {
 }
 }
 
-// 会话开始/树切换时从分支恢复角色状态。
+// 会话开始/树切换时从分支恢复模式状态。
 rpi_plugin_sdk::event_handler! {
 fn on_session_event(_event, _owner) {
     if let Some(host) = host() {
         // 事件不携带会话 id 时用单键，与工具侧保持一致。
-        let _ = role_state::restore(&host, "__default__");
+        let loaded = mode_config::Loaded::load(None);
+        let _ = mode_state::restore(&host, "__default__", &loaded);
     }
     0
 }
@@ -424,13 +433,14 @@ fn register(api: &PluginApi) -> i32 {
     let Some(register_tool) = api.register_tool else {
         return 1;
     };
-    let executors: [ToolExecuteFn; 6] = [
+    let executors: [ToolExecuteFn; 7] = [
         execute_task,
         execute_plan,
         execute_dispatch,
         execute_roles,
-        execute_switch,
-        execute_current,
+        execute_mode_switch,
+        execute_mode_current,
+        execute_mode_submit,
     ];
     for (index, name) in TOOL_NAMES.iter().enumerate() {
         let schema = schema_for(name);
@@ -449,9 +459,9 @@ fn register(api: &PluginApi) -> i32 {
 
     if let Some(register_command) = api.register_command {
         let rc = register_command(
-            StbStringRef::from_str("role"),
-            StbStringRef::from_str("查看或切换主 Agent 角色：/role、/role <name>、/role exit"),
-            role_command,
+            StbStringRef::from_str("mode"),
+            StbStringRef::from_str("查看或切换主 Agent 模式：/mode、/mode <name>、/mode exit"),
+            mode_command,
         );
         if rc != 0 {
             return rc;

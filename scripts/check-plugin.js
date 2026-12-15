@@ -200,7 +200,16 @@ for (const p of component?.panels ?? []) {
 }
 // 资源目录里声明的文件也算被拥有。
 for (const r of plugin?.resources ?? []) {
+  // 旧写法：直接给 path。
   if (typeof r?.path === 'string') owned.add(r.path.replace(/^\.?\//, ''));
+  // 新写法：source.type=bundled 用 path，prebuilt 用 targets 的每个值。
+  const source = r?.source;
+  if (source && typeof source === 'object') {
+    if (typeof source.path === 'string') owned.add(source.path.replace(/^\.?\//, ''));
+    for (const rel of Object.values(source.targets ?? {})) {
+      if (typeof rel === 'string') owned.add(rel.replace(/^\.?\//, ''));
+    }
+  }
 }
 
 const payload = [];

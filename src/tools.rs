@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::config::TeamConfig;
+use crate::mode_config::{Loaded, RoleSpec};
 use crate::graph::{Graph, Node, NodeSpec, Status};
 use crate::roles;
 use crate::runtime::{self, SessionGraph, Slot};
@@ -71,17 +71,46 @@ struct Plan {
     timeout_seconds: u64,
 }
 
-fn plan_for(role: &str, config: &TeamConfig, cwd: Option<&Path>) -> Plan {
-    let (max_turns, timeout_seconds) = config.budgets(role);
-    let (provider, model) = config.model(role);
+fn plan_for(role: &str, loaded: &Loaded, cwd: Option<&Path>) -> Plan {
+    let spec = loaded.roles.get(role);
+    let tools = spec.and_then(|s| s.tools.clone()).map(|list| list.join(","));
+    let provider = spec.and_then(|s| s.provider.clone());
+    let model = spec.and_then(|s| s.model.clone());
+    let max_turns = spec.map_or(loaded.config.defaults.max_turns, |s| s.max_turns);
+    let timeout_seconds = spec.map_or(loaded.config.defaults.timeout_seconds, |s| s.timeout_seconds);
+
+    // 提示词优先取 roles/<name>.md 的正文；没有则回退到旧的 agent-team/<name>.md。
+    let prompt = match spec {
+        Some(role_spec) if !role_spec.body.trim().is_empty() => Some(role_spec.body.trim().to_string()),
+        _ => roles::resolve(role, None, cwd).combined(),
+    };
+
     Plan {
-        prompt: roles::resolve(role, None, cwd).combined(),
+        prompt,
         provider,
         model,
-        tools: config.tools(role),
+        tools,
         max_turns,
         timeout_seconds,
     }
+}
+
+/// 校验当前模式是否允许派发该角色。
+fn check_subagent_allowed(role: &str, loaded: &Loaded, session: &str) -> Result<(), String> {
+    let state = crate::mode_state::snapshot(session);
+    if state.allows_subagent(role, loaded.config.modes.allow_unknown_subagents) {
+        return Ok(());
+    }
+    let active = state.active.as_deref().unwrap_or("当前");
+    let allowed = if state.allowed_subagents.is_empty() {
+        "（禁止派发子 Agent）".to_string()
+    } else {
+        state.allowed_subagents.join("、")
+    };
+    Err(format!(
+        "当前 {active} 模式只允许派发给：{allowed}。`{role}` 不在白名单内。\n\
+         用 `mode_switch action=exit` 退出模式，或改派白名单内的角色。"
+    ))
 }
 
 /// 构造成功结果 JSON（`AgentToolResult` 形状）。
@@ -103,8 +132,10 @@ pub fn run_task(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {
         return Err(format!("role 名非法: `{role}`"));
     }
     let cwd = cwd_of(params);
-    let config = TeamConfig::load(cwd.as_deref());
-    let mut plan = plan_for(role, &config, cwd.as_deref());
+    let loaded = Loaded::load(cwd.as_deref());
+    let session_key = crate::runtime::session_key(session_of(params).as_deref());
+    check_subagent_allowed(role, &loaded, &session_key)?;
+    let mut plan = plan_for(role, &loaded, cwd.as_deref());
 
     if let Some(turns) = u64_field(params, "maxTurns") {
         plan.max_turns = turns.clamp(1, 32);
@@ -160,8 +191,11 @@ pub fn run_plan(params: &Value) -> Result<String, String> {
     let action = str_field(params, "action").unwrap_or("show");
     let session = session_of(params);
     let cwd = cwd_of(params);
-    let config = TeamConfig::load(cwd.as_deref());
-    let defaults = (config.defaults.max_turns, config.defaults.timeout_seconds);
+    let loaded = Loaded::load(cwd.as_deref());
+    let defaults = (
+        loaded.config.defaults.max_turns,
+        loaded.config.defaults.timeout_seconds,
+    );
 
     match action {
         "show" => runtime::with_graph(session.as_deref(), |state: &mut SessionGraph| {
@@ -330,7 +364,8 @@ fn apply_update(
 pub fn run_dispatch(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {
     let session = session_of(params);
     let cwd = cwd_of(params);
-    let config = TeamConfig::load(cwd.as_deref());
+    let loaded = Loaded::load(cwd.as_deref());
+    let session_key = crate::runtime::session_key(session.as_deref());
     let max_parallel = u64_field(params, "maxParallel").unwrap_or(4).clamp(1, 16) as usize;
 
     // 取就绪集合，并在锁内标记 running 抢占本波。
@@ -383,7 +418,8 @@ pub fn run_dispatch(params: &Value, slot: &Arc<Slot>) -> Result<String, String> 
                 s.graph.get(id).cloned()
             })
             .ok_or_else(|| format!("节点 `{id}` 在调度中消失"))?;
-            let plan = plan_for(&node.role, &config, cwd.as_deref());
+            check_subagent_allowed(&node.role, &loaded, &session_key)?;
+            let plan = plan_for(&node.role, &loaded, cwd.as_deref());
             let cancelled = slot.cancelled.clone();
             let task_cwd = cwd.clone();
             let node_id = node.id.clone();
@@ -477,43 +513,70 @@ fn summarize(text: &str) -> String {
 /// 角色清单工具：列出可用角色及其配置来源。
 pub fn run_roles(params: &Value) -> Result<String, String> {
     let cwd = cwd_of(params);
-    let config = TeamConfig::load(cwd.as_deref());
-    let names = roles::list_roles(cwd.as_deref());
+    let loaded = Loaded::load(cwd.as_deref());
+
+    // 新目录（roles/*.md）优先；旧目录（agent-team/*.md）作为补充。
+    let mut names: Vec<String> = loaded.roles.keys().cloned().collect();
+    for name in roles::list_roles(cwd.as_deref()) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.sort();
+
     if names.is_empty() {
         return Ok(result(
-            format!(
-                "未找到任何角色提示词。请把 `<role>.md` 放进 `{}/` 或 `~/.rpi/agent/{}/`。",
-                roles::TEAM_DIR_NAME,
-                roles::TEAM_DIR_NAME
-            ),
+            "未找到任何角色。请把 `<name>.md` 放进 `agent-team/roles/` 或 `~/.rpi/agent/agent-team/roles/`。"
+                .to_string(),
             json!({ "roles": [] }),
         ));
     }
-    let mut text = String::from("| role | 提示词 | 模型 | 工具 | maxTurns | timeout |\n|---|---|---|---|---|---|\n");
+
+    let mut text = String::from("| 角色 | 提示词 | 模型 | 工具 | maxTurns | timeout |\n|---|---|---|---|---|---|\n");
     let mut details = Vec::new();
+    let defaults = &loaded.config.defaults;
+
     for name in &names {
-        let resolved = roles::resolve(name, None, cwd.as_deref());
-        let (max_turns, timeout_seconds) = config.budgets(name);
-        let (provider, model) = config.model(name);
+        let spec: Option<&RoleSpec> = loaded.roles.get(name);
+        let legacy = roles::resolve(name, None, cwd.as_deref());
+        let prompt_found = spec.is_some_and(|s| !s.body.trim().is_empty()) || legacy.is_found();
+
+        let provider = spec.and_then(|s| s.provider.clone());
+        let model = spec.and_then(|s| s.model.clone());
         let model_label = match (&provider, &model) {
             (Some(p), Some(m)) => format!("{p}/{m}"),
             _ => "继承调用方".to_string(),
         };
-        let tools_label = config.tools(name).unwrap_or_else(|| "全部".to_string());
+        let tools_vec = spec.and_then(|s| s.tools.clone());
+        let tools_label = tools_vec
+            .as_ref()
+            .map(|t| t.join(","))
+            .unwrap_or_else(|| "全部".to_string());
+        let max_turns = spec.map_or(defaults.max_turns, |s| s.max_turns);
+        let timeout_seconds = spec.map_or(defaults.timeout_seconds, |s| s.timeout_seconds);
+
         text.push_str(&format!(
             "| {name} | {} | {model_label} | {tools_label} | {max_turns} | {timeout_seconds}s |\n",
-            if resolved.is_found() { "已加载" } else { "缺失" }
+            if prompt_found { "已加载" } else { "缺失" }
         ));
         details.push(json!({
-            "role": resolved.name,
-            "promptFound": resolved.is_found(),
-            "sources": resolved.sources.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+            "role": name,
+            "promptFound": prompt_found,
             "provider": provider,
             "model": model,
-            "tools": config.tools(name),
+            "tools": tools_vec,
             "maxTurns": max_turns,
             "timeoutSeconds": timeout_seconds,
+            "source": spec.map(|s| s.source.display().to_string()),
         }));
     }
-    Ok(result(text, json!({ "roles": details })))
+
+    if !loaded.errors.is_empty() {
+        text.push_str("\n**加载错误**\n");
+        for err in &loaded.errors {
+            text.push_str(&format!("- {err}\n"));
+        }
+    }
+
+    Ok(result(text, json!({ "roles": details, "errors": loaded.errors })))
 }

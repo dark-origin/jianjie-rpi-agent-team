@@ -13,6 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const crypto = require('crypto');
 
 // 显式指向 Windows 自带 tar：Git Bash 的 /usr/bin/tar 实际是 GNU ar，
 // 会把 --format=ustar 当成 ar 选项并失败。
@@ -22,10 +23,12 @@ const ROOT = path.resolve(__dirname, '..');
 const PLUGIN_DIR = path.join(ROOT, 'desktop-plugin');
 const DIST = path.join(ROOT, 'dist');
 const STAGE = path.join(process.env.USERPROFILE || ROOT, '.rpi', 'plugin-build');
+/** 记录上一次打包的摘要与版本，用于判断是否需要升版本。 */
+const VERSION_LEDGER = path.join(DIST, '.last-build.json');
 
 const WATCH = process.argv.includes('--watch');
 
-/** 打包器只收录「被声明过的」文件：plugin.json + 面板入口。 */
+/** 打包器只收录「被声明过的」文件：plugin.json + 面板入口 + 原生资源。 */
 function collectEntries() {
   const manifest = readJson(path.join(PLUGIN_DIR, 'plugin.json'));
   const files = ['plugin.json'];
@@ -39,6 +42,17 @@ function collectEntries() {
       }
     }
   }
+
+  // 原生资源：清单里 resources[].source.targets 声明的每个路径。
+  // 这些文件由 build 阶段的 prepareNative() 从 target/release 拷进来。
+  for (const resource of manifest.resources || []) {
+    const source = resource.source || {};
+    if (source.type !== 'prebuilt') continue;
+    for (const rel of Object.values(source.targets || {})) {
+      files.push(rel);
+    }
+  }
+
   for (const file of files) {
     if (!fs.existsSync(path.join(PLUGIN_DIR, file))) {
       throw new Error(`清单声明的文件不存在: ${file}`);
@@ -47,8 +61,60 @@ function collectEntries() {
   return { manifest, files: [...new Set(files)] };
 }
 
+/**
+ * 把编译产物拷到清单声明的 native 路径。
+ *
+ * 清单里的路径形如 `resources/native/windows-x86_64/<dll>`，与官方
+ * `rpi-plugins` 的约定一致（平台键用 `<os>-<arch>`，不是 Rust target triple）。
+ */
+function prepareNative(manifest) {
+  const built = path.join(ROOT, 'target', 'release', 'jianjie_rpi_agent_team.dll');
+  const resources = manifest.resources || [];
+  if (resources.length === 0) return;
+
+  if (!fs.existsSync(built)) {
+    throw new Error(`原生扩展未编译：${built}\n先执行 cargo build --release`);
+  }
+
+  for (const resource of resources) {
+    const source = resource.source || {};
+    if (source.type !== 'prebuilt') continue;
+    for (const rel of Object.values(source.targets || {})) {
+      const dest = path.join(PLUGIN_DIR, rel);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(built, dest);
+    }
+  }
+}
+
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+/** 把 SemVer 的 patch 位加一：0.6.0 → 0.6.1。 */
+function bumpPatch(version) {
+  const parts = version.split('.').map((n) => Number.parseInt(n, 10));
+  if (parts.length !== 3 || parts.some((n) => !Number.isInteger(n))) {
+    throw new Error(`版本号不是 x.y.z 格式: ${version}`);
+  }
+  return `${parts[0]}.${parts[1]}.${parts[2] + 1}`;
+}
+
+/** 计算归档摘要，用于判断内容是否真的变了。 */
+function sha256(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+function writeVersion(version) {
+  for (const file of [
+    path.join(PLUGIN_DIR, 'plugin.json'),
+    path.join(PLUGIN_DIR, 'panels', 'component.json'),
+  ]) {
+    if (!fs.existsSync(file)) continue;
+    const json = readJson(file);
+    json.version = version;
+    fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
+  }
 }
 
 function stamp() {
@@ -56,16 +122,47 @@ function stamp() {
 }
 
 function build() {
+  // 先把编译产物放到清单声明的 native 路径，再收集文件。
+  const manifestBefore = readJson(path.join(PLUGIN_DIR, 'plugin.json'));
+  prepareNative(manifestBefore);
+
   const { manifest, files } = collectEntries();
-  const version = manifest.version;
-  const out = path.join(DIST, `${manifest.id}-${version}.tar`);
+  let version = manifest.version;
+  let out = path.join(DIST, `${manifest.id}-${version}.tar`);
 
   fs.mkdirSync(DIST, { recursive: true });
   fs.mkdirSync(STAGE, { recursive: true });
 
+  // 先打一份到临时位置，比对内容后再决定是否升版本。
+  const probe = path.join(DIST, `.probe-${manifest.id}.tar`);
+  const pack = (target) => {
+    // 只打普通文件：宿主拒绝空目录条目。
+    // Windows 的 tar 会把 `D:` 当远程主机名，因此全用相对路径并在 ROOT 下执行。
+    const relTarget = path.relative(ROOT, target).split(path.sep).join('/');
+    const relPlugin = path.relative(ROOT, PLUGIN_DIR).split(path.sep).join('/');
+    execFileSync(
+      TAR,
+      ['--format=ustar', '--no-recursion', '-cf', relTarget, '-C', relPlugin, ...files],
+      { stdio: 'inherit', cwd: ROOT },
+    );
+  };
+
+  pack(probe);
+  const probeDigest = sha256(probe);
+  const ledger = fs.existsSync(VERSION_LEDGER) ? readJson(VERSION_LEDGER) : null;
+
+  // 内容与上次不同就升 patch 位，否则沿用当前版本（字节一致，可重复安装）。
+  if (ledger && ledger.digest !== probeDigest) {
+    version = bumpPatch(manifest.version);
+    writeVersion(version);
+    out = path.join(DIST, `${manifest.id}-${version}.tar`);
+    console.log(`内容有变化，版本号 ${manifest.version} → ${version}`);
+  }
+  fs.rmSync(probe, { force: true });
+
   // 旧版本归档清掉，避免装错。
   for (const name of fs.readdirSync(DIST)) {
-    if (name.endsWith('.tar') && name !== path.basename(out)) {
+    if ((name.endsWith('.tar') || name.startsWith('.probe')) && name !== path.basename(out)) {
       fs.rmSync(path.join(DIST, name), { force: true });
     }
   }
@@ -75,12 +172,9 @@ function build() {
     }
   }
 
-  // 只打普通文件：宿主拒绝空目录条目。
-  // Windows 的 tar 会把 `D:` 当远程主机名，因此全部用相对路径并在 ROOT 下执行。
-  const relOut = path.relative(ROOT, out).split(path.sep).join('/');
-  const relPlugin = path.relative(ROOT, PLUGIN_DIR).split(path.sep).join('/');
-  const args = ['--format=ustar', '--no-recursion', '-cf', relOut, '-C', relPlugin, ...files];
-  execFileSync(TAR, args, { stdio: 'inherit', cwd: ROOT });
+  pack(out);
+  const digest = sha256(out);
+  fs.writeFileSync(VERSION_LEDGER, `${JSON.stringify({ version, digest }, null, 2)}\n`);
 
   // 校验器（不存在就跳过，不阻塞打包）。
   const checker = path.join(__dirname, 'check-plugin.js');

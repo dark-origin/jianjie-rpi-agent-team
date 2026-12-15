@@ -19,12 +19,14 @@ pub const TEAM_DIR_NAME: &str = "agent-team";
 #[derive(Debug, Clone)]
 pub struct RolePrompt {
     /// 角色名（文件名去掉后缀）。
+    #[allow(dead_code)]
     pub name: String,
     /// 基础提示词全文；缺文件时为 `None`。
     pub prompt: Option<String>,
     /// 追加提示词；缺文件时为 `None`。
     pub append: Option<String>,
     /// 实际命中的提示词文件路径（基础 + 追加，便于排错）。
+    #[allow(dead_code)]
     pub sources: Vec<PathBuf>,
 }
 

@@ -149,4 +149,10 @@ impl Host {
         Ok(())
     }
 
+    /// 以用户身份向主 Agent 提交一条消息（`SendUserMessage`）。
+    pub fn send_user_message(&self, text: &str) -> Result<(), String> {
+        self.call(RuntimeActionId::SendUserMessage, json!({ "text": text }))?;
+        Ok(())
+    }
+
 }
