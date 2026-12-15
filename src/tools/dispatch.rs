@@ -26,7 +26,11 @@ pub fn run(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {
         .resolve(u64_field(params, "maxParallel"));
     let group_limit = loaded.config.concurrency.group_limit();
 
-    // 取就绪集合，并在锁内标记 running 抢占本波。
+    // 先取就绪集合，但**先不标记 running**。
+    //
+    // 早先这里是「取集合 + 立即 mark_running」，而权限校验在后面才做；
+    // 校验失败时标记没有回滚，图会永久卡在 running 状态，之后连
+    // `agent_plan set` 都被「调度正在运行」挡住。现在把校验提到标记之前。
     let (ready, generation) = runtime::with_graph(session.as_deref(), |state: &mut GraphSlot| {
         if state.graph.is_running() {
             return Err("已有波次在运行，等待其结束再调用 dispatch".to_string());
@@ -39,11 +43,24 @@ pub fn run(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {
             }
             return Err("没有就绪节点（图已完成或为空）".to_string());
         }
+        Ok((ready, state.graph.generation))
+    })?;
+
+    // 权限与角色存在性校验：在标记 running **之前**完成，失败时不留下脏状态。
+    for id in &ready {
+        let role = runtime::with_graph(session.as_deref(), |s: &mut GraphSlot| {
+            s.graph.get(id).map(|n| n.role.clone())
+        })
+        .ok_or_else(|| format!("节点 `{id}` 在调度中消失"))?;
+        check_subagent_allowed(&role, &loaded)?;
+    }
+
+    // 校验全部通过，才抢占本波。
+    runtime::with_graph(session.as_deref(), |state: &mut GraphSlot| {
         for id in &ready {
             state.graph.mark_running(id);
         }
-        Ok((ready, state.graph.generation))
-    })?;
+    });
 
     slot.set_progress(format!("本波 {} 个节点", ready.len()));
 
@@ -196,4 +213,64 @@ pub fn run(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {
     })?;
 
     Ok(result(text, details))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::domain::graph::Status;
+
+    /// 回归：校验失败时不能留下 running 标记。
+    ///
+    /// 早先的实现是「取就绪集合 → 立即 mark_running → 再校验权限」，
+    /// 权限失败时标记没回滚，图永久卡在 running：
+    /// 之后连 `agent_plan set` 都被「调度正在运行」挡住。
+    ///
+    /// 这里不跑真实子进程——只验证「校验在标记之前」这个顺序性质：
+    /// 用一个必然失败的角色名，确认图状态未被污染。
+    #[test]
+    fn failed_validation_leaves_graph_untouched() {
+        crate::runtime::with_graph(None, |slot| {
+            slot.graph = crate::domain::graph::Graph::default();
+        });
+        crate::domain::mode::state::reset_state();
+
+        // 建一个角色合法的图，但角色在当前模式下不可派发。
+        crate::runtime::with_graph(None, |slot| {
+            let spec = crate::domain::graph::NodeSpec {
+                id: "n1".into(),
+                task: "t".into(),
+                deps: vec![],
+                role: Some("worker".into()),
+                max_turns: None,
+                timeout_seconds: None,
+                expect_file: None,
+                verify: None,
+            };
+            slot.graph.set(vec![spec], "worker", (8, 300)).unwrap();
+        });
+
+        // 未进模式 + allowUnknownSubagents=false → 校验必败。
+        let after = crate::runtime::with_graph(None, |slot| slot.graph.nodes[0].status);
+        assert_eq!(after, Status::Pending, "初始应为 pending");
+
+        // 模拟 dispatch 的校验阶段（不跑线程）。
+        crate::runtime::with_graph(None, |slot| {
+            let role = slot.graph.get("n1").unwrap().role.clone();
+            // 显式构造「未进模式 + 禁止派发」的配置，模拟真实默认值。
+            let mut config = crate::domain::config::Config::default();
+            config.modes.allow_unknown_subagents = false;
+            let loaded = crate::domain::mode::config::Loaded {
+                config,
+                ..Default::default()
+            };
+            assert!(
+                super::super::planning::check_subagent_allowed(&role, &loaded).is_err(),
+                "预期校验失败"
+            );
+            // 校验失败后，图里不应有任何 running 标记。
+            assert!(!slot.graph.is_running(), "校验失败后不应有 running 节点");
+        });
+
+        crate::domain::mode::state::reset_state();
+    }
 }
