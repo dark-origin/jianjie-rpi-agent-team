@@ -96,8 +96,8 @@ pub fn tool_schema(name: &str) -> Value {
                 "maxParallel": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": 16,
-                    "description": "本波并发上限，默认 4。"
+                    "maximum": 64,
+                    "description": "本波并发上限。缺省取 config.json 的 concurrency.maxParallel；超过 concurrency.hardLimit 时被夹到该值并在结果中回舸说明。绝对上限 64。"
                 }
             }
         }),
@@ -137,7 +137,7 @@ pub fn tool_description(name: &str) -> &'static str {
             "Author or edit the session task graph (a DAG). Nodes carry id, task, deps and an optional role plus expectFile/verify acceptance. Completion is written only by agent_dispatch; there is no way to hand-mark a node done. Cycles, unknown ids and unknown deps are rejected in code."
         }
         "agent_dispatch" => {
-            "Run one wave of the task graph: every pending node whose dependencies are all done starts now, up to maxParallel at once. Newly unblocked nodes wait for the next call, so results can reshape the graph. A node without a passing expectFile/verify is recorded failed even if the child exited 0."
+            "Run one wave of the task graph: every pending node whose dependencies are all done starts now, up to maxParallel at once. Newly unblocked nodes wait for the next call, so results can reshape the graph. A node without a passing expectFile/verify is recorded failed even if the child exited 0. Concurrency is configurable via config.json (concurrency.maxParallel / hardLimit) and is hard-capped at 64; each agent is a full subprocess, so raising it costs real memory."
         }
         "agent_roles" => {
             "List the roles discoverable on this machine with their prompt source, model binding, tool allowlist and budgets. Use it before delegating to confirm which role names exist."

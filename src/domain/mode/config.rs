@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::config::{Config, InjectAs};
-use crate::frontmatter;
-use crate::roles;
+use crate::domain::config::{Config, InjectAs};
+use crate::domain::roles;
+use crate::infra::frontmatter;
 
 /// `modes/<name>.md` 的 frontmatter。
 #[derive(Debug, Clone, Deserialize)]
@@ -79,7 +79,6 @@ pub struct ModeSpec {
     pub model: Option<ModelSpec>,
     pub body: String,
     /// 定义文件路径，供错误报告与 `/mode show` 溯源。
-    #[allow(dead_code)]
     pub source: PathBuf,
 }
 
@@ -88,13 +87,11 @@ impl ModeSpec {
     ///
     /// 白名单校验在 `tools.rs` 里走 `ModeState`（运行态），这里保留一份
     /// 基于配置的判定，供面板与测试使用。
-    #[allow(dead_code)]
     pub fn allows_subagent(&self, role: &str) -> bool {
         self.allowed_subagents.iter().any(|r| r == "*" || r == role)
     }
 
     /// 是否允许派发任何子 Agent。
-    #[allow(dead_code)]
     pub fn allows_any_subagent(&self) -> bool {
         !self.allowed_subagents.is_empty()
     }
@@ -143,10 +140,8 @@ impl ToolList {
 #[derive(Debug, Clone)]
 pub struct RoleSpec {
     /// 角色名，与文件名一致。
-    #[allow(dead_code)]
     pub name: String,
     /// 定位说明，供 `agent_roles` 展示。
-    #[allow(dead_code)]
     pub description: Option<String>,
     pub tools: Option<Vec<String>>,
     pub max_turns: u64,
@@ -177,14 +172,13 @@ impl Loaded {
         // 模式：后搜索的根优先级更高（项目级覆盖全局级）。
         for dir in Config::subdir(cwd, "modes") {
             let mut errors = Vec::new();
-            let mut each = |name: &str, path: &Path, text: &str| {
-                match parse_mode(name, path, text, &config) {
+            let mut each =
+                |name: &str, path: &Path, text: &str| match parse_mode(name, path, text, &config) {
                     Ok(mode) => {
                         loaded.modes.insert(name.to_string(), mode);
                     }
                     Err(err) => errors.push(format!("{}: {err}", path.display())),
-                }
-            };
+                };
             let dir_errors = collect_md(&dir, &mut each);
             loaded.errors.extend(dir_errors);
             loaded.errors.extend(errors);
@@ -192,14 +186,13 @@ impl Loaded {
 
         for dir in Config::subdir(cwd, "roles") {
             let mut errors = Vec::new();
-            let mut each = |name: &str, path: &Path, text: &str| {
-                match parse_role(name, path, text, &config) {
+            let mut each =
+                |name: &str, path: &Path, text: &str| match parse_role(name, path, text, &config) {
                     Ok(role) => {
                         loaded.roles.insert(name.to_string(), role);
                     }
                     Err(err) => errors.push(format!("{}: {err}", path.display())),
-                }
-            };
+                };
             let dir_errors = collect_md(&dir, &mut each);
             loaded.errors.extend(dir_errors);
             loaded.errors.extend(errors);
@@ -215,11 +208,15 @@ impl Loaded {
         let mode_names: Vec<String> = self.modes.keys().cloned().collect();
 
         for mode in self.modes.values() {
-            if !mode.tools.iter().any(|t| t == crate::mode_state::SUBMIT_TOOL) {
+            if !mode
+                .tools
+                .iter()
+                .any(|t| t == crate::domain::mode::constants::SUBMIT_TOOL)
+            {
                 self.errors.push(format!(
                     "模式 `{}` 的工具列表缺少 `{}`，进入后无法退出",
                     mode.name,
-                    crate::mode_state::SUBMIT_TOOL
+                    crate::domain::mode::constants::SUBMIT_TOOL
                 ));
             }
             for role in &mode.allowed_subagents {
@@ -252,9 +249,14 @@ impl Loaded {
                 "模式目录"
             );
         }
-        let mut out = String::from("| 模式 | 说明 | 工具数 | 可派发 | 当前 |\n|---|---|---|---|---|\n");
+        let mut out =
+            String::from("| 模式 | 说明 | 工具数 | 可派发 | 当前 |\n|---|---|---|---|---|\n");
         for mode in self.modes.values() {
-            let mark = if active == Some(mode.name.as_str()) { "✅" } else { "" };
+            let mark = if active == Some(mode.name.as_str()) {
+                "✅"
+            } else {
+                ""
+            };
             let subs = if mode.allowed_subagents.iter().any(|r| r == "*") {
                 "全部".to_string()
             } else if mode.allowed_subagents.is_empty() {
@@ -293,7 +295,10 @@ fn collect_md(dir: &Path, each: &mut dyn FnMut(&str, &Path, &str)) -> Vec<String
             continue;
         };
         if !roles::is_valid_role_name(name) {
-            errors.push(format!("{}: 文件名只能包含字母、数字、- 和 _", path.display()));
+            errors.push(format!(
+                "{}: 文件名只能包含字母、数字、- 和 _",
+                path.display()
+            ));
             continue;
         }
         match fs::read_to_string(&path) {
@@ -343,7 +348,10 @@ fn parse_role(name: &str, path: &Path, text: &str, config: &Config) -> Result<Ro
         name: name.to_string(),
         description: meta.description,
         tools: meta.tools.map(ToolList::into_vec),
-        max_turns: meta.max_turns.unwrap_or(config.defaults.max_turns).clamp(1, 32),
+        max_turns: meta
+            .max_turns
+            .unwrap_or(config.defaults.max_turns)
+            .clamp(1, 32),
         timeout_seconds: meta
             .timeout_seconds
             .unwrap_or(config.defaults.timeout_seconds)
@@ -380,9 +388,8 @@ mod tests {
     #[test]
     fn parses_mode_submit_and_subagents() {
         let config = Config::default();
-        let text = mode_text(
-            "allowedSubagents: [explorer]\nsubmit:\n  required: true\n  param: doc\n",
-        );
+        let text =
+            mode_text("allowedSubagents: [explorer]\nsubmit:\n  required: true\n  param: doc\n");
         let mode = parse_mode("plan", Path::new("plan.md"), &text, &config).unwrap();
         assert!(mode.submit.required);
         assert_eq!(mode.submit.param, "doc");
@@ -462,9 +469,10 @@ mod tests {
             config: config.clone(),
             ..Default::default()
         };
-        loaded
-            .modes
-            .insert("x".into(), parse_mode("x", Path::new("x.md"), text, &config).unwrap());
+        loaded.modes.insert(
+            "x".into(),
+            parse_mode("x", Path::new("x.md"), text, &config).unwrap(),
+        );
         loaded.validate();
         assert!(loaded.errors.iter().any(|e| e.contains("无法退出")));
     }

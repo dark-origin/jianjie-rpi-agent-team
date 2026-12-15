@@ -9,18 +9,12 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::InjectAs;
-use crate::host::Host;
-use crate::mode_config::{Loaded, ModeSpec};
+use crate::domain::config::InjectAs;
+use crate::domain::mode::config::{Loaded, ModeSpec};
+use crate::infra::host::Host;
 
-/// 会话分支里保存模式状态的 customType。
-pub const ENTRY: &str = "agent-mode";
-
-/// 状态栏 key。
-pub const STATUS_KEY: &str = "agent-team";
-
-/// 统一的退出/提交工具名。
-pub const SUBMIT_TOOL: &str = "mode_submit";
+// 常量定义在 `constants`，这里重导出以保持调用方无需改动路径。
+pub use crate::domain::mode::constants::{ENTRY, STATUS_KEY, SUBMIT_TOOL};
 
 /// 进入模式前的运行态，用于退出时还原。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -68,9 +62,7 @@ impl ModeState {
         if !self.is_active() {
             return allow_by_default;
         }
-        self.allowed_subagents
-            .iter()
-            .any(|r| r == "*" || r == role)
+        self.allowed_subagents.iter().any(|r| r == "*" || r == role)
     }
 
     /// 供系统提示词注入使用的段落。
@@ -104,7 +96,6 @@ fn store(session: &str, next: ModeState) {
 
 /// 切换结果。
 pub struct Switched {
-    #[allow(dead_code)]
     pub mode: String,
     pub changed: bool,
     pub warnings: Vec<String>,
@@ -221,7 +212,8 @@ pub fn restore(host: &Host, session: &str, loaded: &Loaded) -> Result<ModeState,
                 // 模式文件已被删除，退回未激活状态。
                 let next = ModeState::default();
                 store(session, next.clone());
-                let _ = host.append_entry(ENTRY, serde_json::to_value(&next).unwrap_or(Value::Null));
+                let _ =
+                    host.append_entry(ENTRY, serde_json::to_value(&next).unwrap_or(Value::Null));
                 let _ = host.set_status(STATUS_KEY, "");
                 return Ok(next);
             }
@@ -363,7 +355,10 @@ mod tests {
 
     #[test]
     fn merge_replace_drops_base() {
-        assert_eq!(merge_prompt("BASE", "SECTION", InjectAs::Replace), "SECTION");
+        assert_eq!(
+            merge_prompt("BASE", "SECTION", InjectAs::Replace),
+            "SECTION"
+        );
     }
 
     #[test]

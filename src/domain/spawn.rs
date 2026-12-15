@@ -87,6 +87,8 @@ pub fn child_command(exe: &Path, launch: &Launch<'_>) -> Command {
     if let Some(cwd) = launch.cwd {
         command.current_dir(cwd);
     }
+    // 把子进程放进独立进程组 / Job，取消时才能连孙进程一起回收。
+    crate::domain::proctree::isolate_kill_tree(&mut command);
     command
 }
 
@@ -100,8 +102,8 @@ pub struct Outcome {
 
 /// 运行一次角色化子进程。
 pub fn run(launch: &Launch<'_>, cancelled: &Arc<AtomicBool>) -> Result<Outcome, String> {
-    let exe = std::env::current_exe()
-        .map_err(|err| format!("无法解析 rpi 可执行文件路径: {err}"))?;
+    let exe =
+        std::env::current_exe().map_err(|err| format!("无法解析 rpi 可执行文件路径: {err}"))?;
     run_with_exe(&exe, launch, cancelled)
 }
 
@@ -116,6 +118,8 @@ pub fn run_with_exe(
     let mut child = command
         .spawn()
         .map_err(|err| format!("启动角色 `{}` 失败: {err}", launch.role))?;
+    // 启动后立即挂接进程树，避免子进程抢先派生后代后漏杀。
+    let tree = crate::domain::proctree::ProcessTree::attach(&child);
 
     let deadline = Instant::now() + Duration::from_secs(launch.timeout_seconds);
     let stdout = child.stdout.take();
@@ -126,11 +130,11 @@ pub fn run_with_exe(
 
     let result = loop {
         if cancelled.load(Ordering::SeqCst) {
-            kill_child(&mut child);
+            kill_child(&mut child, &tree);
             break Err(format!("角色 `{}` 已取消", launch.role));
         }
         if Instant::now() >= deadline {
-            kill_child(&mut child);
+            kill_child(&mut child, &tree);
             break Err(format!(
                 "角色 `{}` 超过 {}s 未完成，已终止",
                 launch.role, launch.timeout_seconds
@@ -165,7 +169,7 @@ pub fn run_with_exe(
             }
             Ok(None) => std::thread::sleep(POLL_SLICE),
             Err(err) => {
-                kill_child(&mut child);
+                kill_child(&mut child, &tree);
                 break Err(format!("等待角色 `{}` 失败: {err}", launch.role));
             }
         }
@@ -183,7 +187,12 @@ fn check_cancelled(cancelled: &Arc<AtomicBool>) -> Result<(), String> {
     }
 }
 
-fn kill_child(child: &mut Child) {
+/// 终止子进程及其整棵后代树。
+///
+/// 先按进程组 / Job 整树终止，再回收直接子进程。仅 `child.kill()` 会漏杀
+/// 子代理派生的孙进程（如 `npm run build` 的子进程），它们会继续持有文件锁。
+fn kill_child(child: &mut Child, tree: &crate::domain::proctree::ProcessTree) {
+    tree.kill();
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -253,7 +262,10 @@ fn spawn_reader<R: Read + Send + 'static>(mut reader: R) -> Reader {
     })))
 }
 
-fn write_stdin(stdin: Option<std::process::ChildStdin>, task: &str) -> Option<std::thread::JoinHandle<()>> {
+fn write_stdin(
+    stdin: Option<std::process::ChildStdin>,
+    task: &str,
+) -> Option<std::thread::JoinHandle<()>> {
     let mut stdin = stdin?;
     let task = task.to_string();
     Some(std::thread::spawn(move || {
@@ -261,7 +273,6 @@ fn write_stdin(stdin: Option<std::process::ChildStdin>, task: &str) -> Option<st
         let _ = stdin.flush();
     }))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -283,7 +294,10 @@ mod tests {
 
     #[test]
     fn role_prompt_and_tools_reach_the_child_argv() {
-        let command = child_command(Path::new("rpi"), &launch(Some("you are coder"), Some("read,bash")));
+        let command = child_command(
+            Path::new("rpi"),
+            &launch(Some("you are coder"), Some("read,bash")),
+        );
         let args: Vec<String> = command
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -316,7 +330,12 @@ mod tests {
         assert_eq!(args[index + 1], EXCLUDED_TOOLS);
         let env: Vec<_> = command
             .get_envs()
-            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
             .collect();
         assert!(env.contains(&(MAX_TURNS_ENV.to_string(), Some("6".to_string()))));
         assert!(env.contains(&(SUBAGENT_ENV.to_string(), Some("1".to_string()))));

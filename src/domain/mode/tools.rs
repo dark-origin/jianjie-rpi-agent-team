@@ -4,12 +4,16 @@
 
 use serde_json::{json, Value};
 
-use crate::mode_config::Loaded;
-use crate::mode_state::{self, SUBMIT_TOOL};
-use crate::runtime::Slot;
+use super::state::SUBMIT_TOOL;
+use crate::domain::mode::config::Loaded;
 
 /// `mode_switch`：进入 / 退出 / 列出。
-pub fn run_switch(params: &Value, host: &crate::host::Host, session: &str, cwd: Option<&std::path::Path>) -> Result<String, String> {
+pub fn run_switch(
+    params: &Value,
+    host: &crate::infra::host::Host,
+    session: &str,
+    cwd: Option<&std::path::Path>,
+) -> Result<String, String> {
     let loaded = Loaded::load(cwd);
     let action = params
         .get("action")
@@ -18,7 +22,7 @@ pub fn run_switch(params: &Value, host: &crate::host::Host, session: &str, cwd: 
 
     match action {
         "list" => {
-            let current = mode_state::snapshot(session);
+            let current = super::state::snapshot(session);
             let text = loaded.describe(current.active.as_deref());
             Ok(result(
                 text,
@@ -31,7 +35,7 @@ pub fn run_switch(params: &Value, host: &crate::host::Host, session: &str, cwd: 
             ))
         }
         "exit" | "off" => {
-            let previous = mode_state::exit(host, session)?;
+            let previous = super::state::exit(host, session)?;
             let text = match previous {
                 Some(mode) => format!("已退出模式 `{mode}`，工具集与前态已还原。"),
                 None => "当前没有激活的模式。".to_string(),
@@ -51,14 +55,14 @@ pub fn run_switch(params: &Value, host: &crate::host::Host, session: &str, cwd: 
                 .ok_or_else(|| {
                     let available: Vec<&str> = loaded.modes.keys().map(String::as_str).collect();
                     if available.is_empty() {
-                        format!("未发现任何模式。请把 `<name>.md` 放进 agent-team/modes/。")
+                        "未发现任何模式。请把 `<name>.md` 放进 agent-team/modes/。".to_string()
                     } else {
                         format!("模式 `{name}` 不存在。可用：{}", available.join("、"))
                     }
                 })?
                 .clone();
 
-            let switched = mode_state::enter(host, session, &spec)?;
+            let switched = super::state::enter(host, session, &spec)?;
             let mut lines = Vec::new();
             if switched.changed {
                 lines.push(format!("已进入 **{}** 模式（{}）。", spec.label, spec.name));
@@ -104,10 +108,14 @@ pub fn run_switch(params: &Value, host: &crate::host::Host, session: &str, cwd: 
 }
 
 /// `mode_current`：报告当前模式。
-pub fn run_current(params: &Value, session: &str, cwd: Option<&std::path::Path>) -> Result<String, String> {
+pub fn run_current(
+    params: &Value,
+    session: &str,
+    cwd: Option<&std::path::Path>,
+) -> Result<String, String> {
     let _ = params;
     let loaded = Loaded::load(cwd);
-    let state = mode_state::snapshot(session);
+    let state = super::state::snapshot(session);
 
     let Some(name) = state.active.as_deref() else {
         return Ok(result(
@@ -118,7 +126,10 @@ pub fn run_current(params: &Value, session: &str, cwd: Option<&std::path::Path>)
     };
 
     let spec = loaded.modes.get(name);
-    let mut lines = vec![format!("当前模式：**{}**", spec.map_or(name, |s| s.label.as_str()))];
+    let mut lines = vec![format!(
+        "当前模式：**{}**",
+        spec.map_or(name, |s| s.label.as_str())
+    )];
     if let Some(spec) = spec {
         lines.push(format!("工具：{}", spec.tools.join(", ")));
         lines.push(format!(
@@ -154,14 +165,12 @@ pub fn run_current(params: &Value, session: &str, cwd: Option<&std::path::Path>)
 /// `mode_submit`：统一退出工具，行为由当前模式的 `submit` 配置决定。
 pub fn run_submit(
     params: &Value,
-    slot: &std::sync::Arc<Slot>,
-    host: &crate::host::Host,
+    host: &crate::infra::host::Host,
     session: &str,
     cwd: Option<&std::path::Path>,
 ) -> Result<String, String> {
-    let _ = slot;
     let loaded = Loaded::load(cwd);
-    let state = mode_state::snapshot(session);
+    let state = super::state::snapshot(session);
     let Some(name) = state.active.clone() else {
         return Err(format!(
             "`{SUBMIT_TOOL}` 只能在模式内使用；当前未进入任何模式。"
@@ -186,11 +195,11 @@ pub fn run_submit(
                     spec.submit.description.as_deref().unwrap_or("提交内容")
                 )
             })?;
-        mode_state::record_submission(session, content.to_string());
+        super::state::record_submission(session, content.to_string());
         summary = Some(content.to_string());
     }
 
-    mode_state::exit(host, session)?;
+    super::state::exit(host, session)?;
 
     let text = match &summary {
         Some(content) => {
@@ -229,7 +238,7 @@ mod tests {
 
     #[test]
     fn submit_param_defaults_to_plan() {
-        let spec = crate::mode_config::SubmitSpec::default();
+        let spec = crate::domain::mode::config::SubmitSpec::default();
         assert_eq!(spec.param, "plan");
         assert!(!spec.required);
     }

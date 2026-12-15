@@ -12,21 +12,16 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// 存放角色提示词与 `roles.json` 的目录名。
-pub const TEAM_DIR_NAME: &str = "agent-team";
-
 /// 单个角色的解析结果。
 #[derive(Debug, Clone)]
 pub struct RolePrompt {
     /// 角色名（文件名去掉后缀）。
-    #[allow(dead_code)]
     pub name: String,
     /// 基础提示词全文；缺文件时为 `None`。
     pub prompt: Option<String>,
     /// 追加提示词；缺文件时为 `None`。
     pub append: Option<String>,
     /// 实际命中的提示词文件路径（基础 + 追加，便于排错）。
-    #[allow(dead_code)]
     pub sources: Vec<PathBuf>,
 }
 
@@ -70,40 +65,14 @@ pub fn is_valid_role_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// 提示词搜索根目录，按优先级从低到高推导。
-///
-/// 顺序（后者覆盖前者，与 slim 的 user-over-project 语义一致）：
-/// 1. 项目工作目录下的 `.rpi/agent-team`
-/// 2. `RPI_CODING_AGENT_DIR` 或 `~/.rpi/agent` 下的 `agent-team`
-pub fn search_roots(cwd: Option<&Path>) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(cwd) = cwd {
-        roots.push(cwd.join(".rpi").join(TEAM_DIR_NAME));
-    }
-    if let Some(home) = agent_home() {
-        roots.push(home.join(TEAM_DIR_NAME));
-    }
-    roots
-}
+/// 提示词搜索根目录；实现已下沉到 [`crate::infra::paths`]，此处重导出。
+pub use crate::infra::paths::search_roots;
 
-/// 解析 `~/.rpi/agent` 这类 agent home；优先尊重宿主环境变量。
-pub fn agent_home() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("RPI_CODING_AGENT_DIR") {
-        let path = PathBuf::from(dir);
-        if !path.as_os_str().is_empty() {
-            return Some(path);
-        }
-    }
-    home_dir().map(|home| home.join(".rpi").join("agent"))
-}
+/// 解析 agent home；实现在 [`crate::infra::paths`]。
+pub use crate::infra::paths::agent_home;
 
-/// 跨平台 home 目录（Windows 用 `USERPROFILE`，类 Unix 用 `HOME`）。
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
-        .map(PathBuf::from)
-}
+/// 存放角色提示词与配置的目录名（重导出，保持调用方路径不变）。
+pub use crate::infra::paths::TEAM_DIR_NAME;
 
 /// 在搜索根内定位某个角色的提示词文件。
 ///

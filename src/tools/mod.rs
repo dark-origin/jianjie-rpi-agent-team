@@ -1,7 +1,12 @@
-//! 三个工具的业务实现：`agent_task`、`agent_plan`、`agent_dispatch`。
+//! 工具层：7 个工具的实现与 schema 声明。
+//!
+//! `agent_task` / `agent_plan` / `agent_dispatch` / `agent_roles` 属于派发面，
+//! 模式相关的三个工具由 `plugin::commands` 转接到 `domain::mode::tools`。
 //!
 //! 与 `rpi-orchestrator` 的差异集中在一点：节点的 `role` 会真正解析成
 //! 提示词文件 + 模型 + 工具白名单，而不只是记录。
+
+pub mod schema;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -9,12 +14,12 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::mode_config::{Loaded, RoleSpec};
-use crate::graph::{Graph, Node, NodeSpec, Status};
-use crate::roles;
+use crate::domain::graph::{Graph, Node, NodeSpec, Status};
+use crate::domain::mode::config::{Loaded, RoleSpec};
+use crate::domain::roles;
+use crate::domain::spawn::{self, Launch};
+use crate::domain::verify::{self, Verdict};
 use crate::runtime::{self, SessionGraph, Slot};
-use crate::spawn::{self, Launch};
-use crate::verify::{self, Verdict};
 
 /// 任务正文上限（字节）。
 pub const MAX_TASK_BYTES: usize = 20_000;
@@ -56,8 +61,9 @@ fn u64_field(params: &Value, key: &str) -> Option<u64> {
 fn string_list(params: &Value, key: &str) -> Result<Vec<String>, String> {
     match params.get(key).filter(|v| !v.is_null()) {
         None => Ok(Vec::new()),
-        Some(value) => serde_json::from_value(value.clone())
-            .map_err(|err| format!("{key} 解析失败: {err}")),
+        Some(value) => {
+            serde_json::from_value(value.clone()).map_err(|err| format!("{key} 解析失败: {err}"))
+        }
     }
 }
 
@@ -73,15 +79,21 @@ struct Plan {
 
 fn plan_for(role: &str, loaded: &Loaded, cwd: Option<&Path>) -> Plan {
     let spec = loaded.roles.get(role);
-    let tools = spec.and_then(|s| s.tools.clone()).map(|list| list.join(","));
+    let tools = spec
+        .and_then(|s| s.tools.clone())
+        .map(|list| list.join(","));
     let provider = spec.and_then(|s| s.provider.clone());
     let model = spec.and_then(|s| s.model.clone());
     let max_turns = spec.map_or(loaded.config.defaults.max_turns, |s| s.max_turns);
-    let timeout_seconds = spec.map_or(loaded.config.defaults.timeout_seconds, |s| s.timeout_seconds);
+    let timeout_seconds = spec.map_or(loaded.config.defaults.timeout_seconds, |s| {
+        s.timeout_seconds
+    });
 
     // 提示词优先取 roles/<name>.md 的正文；没有则回退到旧的 agent-team/<name>.md。
     let prompt = match spec {
-        Some(role_spec) if !role_spec.body.trim().is_empty() => Some(role_spec.body.trim().to_string()),
+        Some(role_spec) if !role_spec.body.trim().is_empty() => {
+            Some(role_spec.body.trim().to_string())
+        }
         _ => roles::resolve(role, None, cwd).combined(),
     };
 
@@ -97,7 +109,7 @@ fn plan_for(role: &str, loaded: &Loaded, cwd: Option<&Path>) -> Plan {
 
 /// 校验当前模式是否允许派发该角色。
 fn check_subagent_allowed(role: &str, loaded: &Loaded, session: &str) -> Result<(), String> {
-    let state = crate::mode_state::snapshot(session);
+    let state = crate::domain::mode::state::snapshot(session);
     if state.allows_subagent(role, loaded.config.modes.allow_unknown_subagents) {
         return Ok(());
     }
@@ -145,7 +157,9 @@ pub fn run_task(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {
     }
 
     slot.set_progress(format!("角色 `{role}` 执行中"));
-    let board = std::sync::Arc::new(crate::progress::Board::new(format!("agent_task ({role})")));
+    let board = std::sync::Arc::new(crate::runtime::progress::Board::new(format!(
+        "agent_task ({role})"
+    )));
     board.declare(vec![format!("{role}#task")]);
     board.update(&format!("{role}#task"), "running", "");
     slot.install_board(board.clone());
@@ -161,11 +175,7 @@ pub fn run_task(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {
         cwd: cwd.as_deref(),
     };
     let outcome = spawn::run(&launch, &slot.cancelled)?;
-    board.update(
-        &format!("{role}#task"),
-        "done",
-        summarize(&outcome.text),
-    );
+    board.update(&format!("{role}#task"), "done", summarize(&outcome.text));
 
     let details = json!({
         "role": role,
@@ -304,8 +314,11 @@ fn apply_update(
 ) -> Result<(), String> {
     // 先追加，再删除，再改依赖，最后重置（顺序影响校验结果）。
     if !added.is_empty() {
-        let previous: std::collections::BTreeMap<String, Status> =
-            graph.nodes.iter().map(|n| (n.id.clone(), n.status)).collect();
+        let previous: std::collections::BTreeMap<String, Status> = graph
+            .nodes
+            .iter()
+            .map(|n| (n.id.clone(), n.status))
+            .collect();
         let mut existing: Vec<NodeSpec> = graph.nodes.iter().map(node_spec).collect();
         existing.extend(added);
         graph.set(existing, default_role, defaults)?;
@@ -366,34 +379,41 @@ pub fn run_dispatch(params: &Value, slot: &Arc<Slot>) -> Result<String, String> 
     let cwd = cwd_of(params);
     let loaded = Loaded::load(cwd.as_deref());
     let session_key = crate::runtime::session_key(session.as_deref());
-    let max_parallel = u64_field(params, "maxParallel").unwrap_or(4).clamp(1, 16) as usize;
+
+    // 并发由配置决定，但受硬上限与绝对上限两层拦截；被夹小时必须告知用户。
+    let (max_parallel, cap_note) = loaded
+        .config
+        .concurrency
+        .resolve(u64_field(params, "maxParallel"));
+    let group_limit = loaded.config.concurrency.group_limit();
 
     // 取就绪集合，并在锁内标记 running 抢占本波。
-    let (ready, generation) = runtime::with_graph(session.as_deref(), |state: &mut SessionGraph| {
-        if state.graph.is_running() {
-            return Err("已有波次在运行，等待其结束再调用 dispatch".to_string());
-        }
-        state.graph.propagate_failures();
-        let ready = state.graph.ready();
-        if ready.is_empty() {
-            if state.graph.has_pending() {
-                return Err("无进展：剩余节点均被未完成的依赖阻塞".to_string());
+    let (ready, generation) =
+        runtime::with_graph(session.as_deref(), |state: &mut SessionGraph| {
+            if state.graph.is_running() {
+                return Err("已有波次在运行，等待其结束再调用 dispatch".to_string());
             }
-            return Err("没有就绪节点（图已完成或为空）".to_string());
-        }
-        for id in &ready {
-            state.graph.mark_running(id);
-        }
-        Ok((ready, state.graph.generation))
-    })?;
+            state.graph.propagate_failures();
+            let ready = state.graph.ready();
+            if ready.is_empty() {
+                if state.graph.has_pending() {
+                    return Err("无进展：剩余节点均被未完成的依赖阻塞".to_string());
+                }
+                return Err("没有就绪节点（图已完成或为空）".to_string());
+            }
+            for id in &ready {
+                state.graph.mark_running(id);
+            }
+            Ok((ready, state.graph.generation))
+        })?;
 
     slot.set_progress(format!("本波 {} 个节点", ready.len()));
 
-    // 状态板：每个节点一行，随波次推进实时更新。
-    let board = std::sync::Arc::new(crate::progress::Board::new(format!(
-        "agent_dispatch ({} 个节点)",
-        ready.len()
-    )));
+    // 状态板：按角色分组折叠，每组最多 `group_limit` 行。
+    let board = std::sync::Arc::new(crate::runtime::progress::Board::with_group_limit(
+        format!("agent_dispatch ({} 个节点)", ready.len()),
+        group_limit,
+    ));
     let labels: Vec<String> = ready
         .iter()
         .map(|id| {
@@ -454,10 +474,27 @@ pub fn run_dispatch(params: &Value, slot: &Arc<Slot>) -> Result<String, String> 
             });
             handles.push((node_id, label, handle));
         }
+
+        // 按完成顺序收取结果，而不是按派发顺序 join。
+        //
+        // 顺序 join 的后果是：排在前面的节点跑多久，后面的完成状态就一直
+        // 不刷新——即使它们早就结束了。改用通道后，任一节点一结束就立刻
+        // 刷新状态板，TUI 里才能看到「谁先完成」。
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pending = handles.len();
         for (id, label, handle) in handles {
-            let result = handle
-                .join()
-                .unwrap_or_else(|_| Err(format!("节点 `{id}` 执行线程崩溃")));
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = handle
+                    .join()
+                    .unwrap_or_else(|_| Err(format!("节点 `{id}` 执行线程崩溃")));
+                // 接收端消失（取消）时忽略发送失败。
+                let _ = tx.send((id, label, result));
+            });
+        }
+        drop(tx);
+
+        for (id, label, result) in rx.iter().take(pending) {
             match &result {
                 Ok(output) => board.update(&label, "done", summarize(output)),
                 Err(reason) => board.update(&label, "failed", reason.clone()),
@@ -472,7 +509,18 @@ pub fn run_dispatch(params: &Value, slot: &Arc<Slot>) -> Result<String, String> 
             return Err("计划在调度期间被修改，本波结果已丢弃".to_string());
         }
         let cancelled = slot.is_cancelled();
-        let mut lines = String::from("| id | status | 摘要 |\n|---|---|---|\n");
+        let mut lines = String::new();
+        // 并发被配置上限夹小时必须回舸，不能默默降级。
+        if let Some(note) = &cap_note {
+            lines.push_str(&format!("> {note}\n\n"));
+        }
+        lines.push_str(&format!(
+            "并发 {}（本波 {} 个节点，共 {} 波）\n\n",
+            max_parallel,
+            ready.len(),
+            ready.len().div_ceil(max_parallel),
+        ));
+        lines.push_str("| id | status | 摘要 |\n|---|---|---|\n");
         for (id, result) in &outcomes {
             match result {
                 Ok(output) => {
@@ -482,7 +530,10 @@ pub fn run_dispatch(params: &Value, slot: &Arc<Slot>) -> Result<String, String> 
                 }
                 Err(reason) => {
                     state.graph.mark_failed(id, reason.clone());
-                    lines.push_str(&format!("| {id} | failed | {} |\n", reason.replace('|', "\\|")));
+                    lines.push_str(&format!(
+                        "| {id} | failed | {} |\n",
+                        reason.replace('|', "\\|")
+                    ));
                 }
             }
         }
@@ -532,7 +583,9 @@ pub fn run_roles(params: &Value) -> Result<String, String> {
         ));
     }
 
-    let mut text = String::from("| 角色 | 提示词 | 模型 | 工具 | maxTurns | timeout |\n|---|---|---|---|---|---|\n");
+    let mut text = String::from(
+        "| 角色 | 提示词 | 模型 | 工具 | maxTurns | timeout |\n|---|---|---|---|---|---|\n",
+    );
     let mut details = Vec::new();
     let defaults = &loaded.config.defaults;
 
@@ -578,5 +631,8 @@ pub fn run_roles(params: &Value) -> Result<String, String> {
         }
     }
 
-    Ok(result(text, json!({ "roles": details, "errors": loaded.errors })))
+    Ok(result(
+        text,
+        json!({ "roles": details, "errors": loaded.errors }),
+    ))
 }

@@ -61,16 +61,13 @@ pub fn parse<T: DeserializeOwned>(text: &str) -> Result<Parsed<T>, String> {
     };
 
     let yaml = &rest[..end];
-    let body = rest[end..]
-        .trim_start_matches('\n')
-        .splitn(2, '\n')
-        .nth(1)
-        .unwrap_or("")
-        .trim_start()
-        .to_string();
+    let body = match rest[end..].trim_start_matches('\n').split_once('\n') {
+        Some((_, body)) => body.trim_start().to_string(),
+        None => String::new(),
+    };
 
-    let meta: T = serde_yaml_ng::from_str(yaml)
-        .map_err(|err| format!("frontmatter 解析失败：{err}"))?;
+    let meta: T =
+        serde_yaml_ng::from_str(yaml).map_err(|err| format!("frontmatter 解析失败：{err}"))?;
 
     Ok(Parsed {
         meta: Some(meta),

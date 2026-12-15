@@ -109,7 +109,12 @@ impl Graph {
     }
 
     /// 用节点规格替换整张图，校验 id 唯一、依赖存在、无环。
-    pub fn set(&mut self, specs: Vec<NodeSpec>, default_role: &str, defaults: (u64, u64)) -> Result<(), String> {
+    pub fn set(
+        &mut self,
+        specs: Vec<NodeSpec>,
+        default_role: &str,
+        defaults: (u64, u64),
+    ) -> Result<(), String> {
         if specs.is_empty() {
             return Err("nodes 不能为空".to_string());
         }
@@ -147,8 +152,14 @@ impl Graph {
                 role,
                 max_turns: spec.max_turns.unwrap_or(defaults.0).clamp(1, 32),
                 timeout_seconds: spec.timeout_seconds.unwrap_or(defaults.1).clamp(10, 1800),
-                expect_file: spec.expect_file.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-                verify: spec.verify.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                expect_file: spec
+                    .expect_file
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                verify: spec
+                    .verify
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
                 status: Status::Pending,
                 note: None,
             });
@@ -359,7 +370,11 @@ mod tests {
     fn cycles_are_rejected_before_anything_runs() {
         let mut g = Graph::default();
         let err = g
-            .set(vec![spec("a", &["b"]), spec("b", &["a"])], "worker", (8, 300))
+            .set(
+                vec![spec("a", &["b"]), spec("b", &["a"])],
+                "worker",
+                (8, 300),
+            )
             .unwrap_err();
         assert!(err.contains("环"), "{err}");
     }
@@ -367,7 +382,9 @@ mod tests {
     #[test]
     fn self_dependency_is_rejected() {
         let mut g = Graph::default();
-        let err = g.set(vec![spec("a", &["a"])], "worker", (8, 300)).unwrap_err();
+        let err = g
+            .set(vec![spec("a", &["a"])], "worker", (8, 300))
+            .unwrap_err();
         assert!(err.contains("自己"), "{err}");
     }
 

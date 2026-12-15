@@ -32,7 +32,10 @@ pub fn check(
             None => std::path::PathBuf::from(path),
         };
         if !resolved.exists() {
-            return Verdict::Fail(format!("验收失败：expectFile 不存在 `{}`", resolved.display()));
+            return Verdict::Fail(format!(
+                "验收失败：expectFile 不存在 `{}`",
+                resolved.display()
+            ));
         }
     }
     if let Some(command) = verify {
@@ -57,9 +60,12 @@ fn run_verify(command: &str, cwd: Option<&Path>, timeout_seconds: u64) -> Verdic
         Ok(child) => child,
         Err(err) => return Verdict::Fail(format!("验收命令启动失败: {err}")),
     };
+    // 验收命令也可能派生子进程（如 `make test`），超时需连整树回收。
+    let tree = crate::domain::proctree::ProcessTree::attach(&child);
     let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
     loop {
         if Instant::now() >= deadline {
+            tree.kill();
             let _ = child.kill();
             let _ = child.wait();
             return Verdict::Fail(format!("验收命令超过 {timeout_seconds}s 未完成"));
@@ -88,10 +94,15 @@ fn run_verify(command: &str, cwd: Option<&Path>, timeout_seconds: u64) -> Verdic
 }
 
 /// 按平台构造 shell 调用，保持引号内路径完整。
+///
+/// Windows 用 `/D /S /C "<脚本>"`：`/S` 剔除最外层引号并保留内部引号，
+/// 带空格的路径（如 `C:\Program Files\...`）才不会断在空格处。
 #[cfg(windows)]
 fn shell_command(command: &str) -> Command {
-    let mut cmd = Command::new("cmd");
-    cmd.arg("/C").arg(command);
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new("cmd.exe");
+    cmd.args(["/D", "/S", "/C"])
+        .raw_arg(format!("\"{command}\""));
     cmd
 }
 

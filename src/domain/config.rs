@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::roles;
+use crate::infra::paths;
 
 /// 提示词注入方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -57,16 +57,65 @@ impl Default for ModeDefaults {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RoleDefaults {
     /// 是否允许派发未在 `roles/` 中声明的角色名。
     pub allow_unknown: bool,
 }
 
-impl Default for RoleDefaults {
+/// 并发与进度板展示控制。
+///
+/// 并发数可配置，但必须有硬上限：每个子 Agent 是一个完整的 rpi 进程，
+/// 无限放开会把机器打挂。三层拦截从内到外为：请求值 → `hardLimit` →
+/// [`Concurrency::ABSOLUTE_MAX`]。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Concurrency {
+    /// 未显式传 `maxParallel` 时的默认并发数。
+    pub max_parallel: u64,
+    /// 硬上限：任何请求都不能超过它。
+    pub hard_limit: u64,
+    /// 进度板按角色分组时，每组最多展示的条目数，超出折叠成计数。
+    pub group_limit: usize,
+}
+
+impl Default for Concurrency {
     fn default() -> Self {
-        Self { allow_unknown: false }
+        Self {
+            max_parallel: 4,
+            hard_limit: 32,
+            group_limit: 3,
+        }
+    }
+}
+
+impl Concurrency {
+    /// 绝对上限：即使配置文件写错，也不会让机器过载。
+    pub const ABSOLUTE_MAX: u64 = 64;
+
+    /// 结算实际并发数。
+    ///
+    /// 返回 `(生效并发数, 调整说明)`；说明为 `Some` 时表示请求被夹小，
+    /// 调用方应回舸给用户，不能默默降级。
+    pub fn resolve(&self, requested: Option<u64>) -> (usize, Option<String>) {
+        let wanted = requested.unwrap_or(self.max_parallel).max(1);
+        let cap = self.hard_limit.clamp(1, Self::ABSOLUTE_MAX);
+        let effective = wanted.min(cap);
+        let note = if wanted > effective {
+            Some(format!(
+                "请求并发 {wanted} 超过上限 {cap}，已按 {effective} 执行（上限可在 config.json 的 concurrency.hardLimit 调整，绝对上限 {}）",
+                Self::ABSOLUTE_MAX
+            ))
+        } else {
+            None
+        };
+        (effective as usize, note)
+    }
+
+    /// 进度板每组展示行数，夹到 1–20。
+    pub fn group_limit(&self) -> usize {
+        self.group_limit.clamp(1, 20)
     }
 }
 
@@ -76,18 +125,22 @@ pub struct Config {
     pub defaults: Defaults,
     pub modes: ModeDefaults,
     pub roles: RoleDefaults,
+    pub concurrency: Concurrency,
 }
 
 impl Config {
     /// 从搜索根读取 `config.json`；第一个存在的生效，非法则回退默认值。
     pub fn load(cwd: Option<&Path>) -> Self {
-        for root in roles::search_roots(cwd) {
+        for root in paths::search_roots(cwd) {
             let path = root.join("config.json");
             if let Ok(text) = fs::read_to_string(&path) {
                 match serde_json::from_str::<Config>(&text) {
                     Ok(config) => return config,
                     Err(err) => {
-                        eprintln!("agent-team: {} 解析失败，使用默认配置：{err}", path.display());
+                        eprintln!(
+                            "agent-team: {} 解析失败，使用默认配置：{err}",
+                            path.display()
+                        );
                         return Self::default();
                     }
                 }
@@ -98,7 +151,7 @@ impl Config {
 
     /// 子目录搜索路径（模式 / 角色）。
     pub fn subdir(cwd: Option<&Path>, name: &str) -> Vec<PathBuf> {
-        roles::search_roots(cwd)
+        paths::search_roots(cwd)
             .into_iter()
             .map(|root| root.join(name))
             .collect()
@@ -155,5 +208,61 @@ mod tests {
     fn missing_file_yields_defaults() {
         let config = Config::load(Some(Path::new("/definitely-not-a-real-dir-xyz")));
         assert_eq!(config.defaults.max_turns, 8);
+        assert_eq!(config.concurrency.max_parallel, 4);
+        assert_eq!(config.concurrency.hard_limit, 32);
+    }
+
+    #[test]
+    fn concurrency_defaults_and_absolute_cap() {
+        let c = Concurrency::default();
+        // 未传参时用配置默认值，不应被夹小。
+        let (n, note) = c.resolve(None);
+        assert_eq!(n, 4);
+        assert!(note.is_none());
+
+        // 请求值不超上限时原样生效。
+        let (n, note) = c.resolve(Some(16));
+        assert_eq!(n, 16);
+        assert!(note.is_none());
+
+        // 超过 hardLimit 时夹到 hardLimit 并给出说明。
+        let (n, note) = c.resolve(Some(300));
+        assert_eq!(n, 32);
+        assert!(note.is_some_and(|m| m.contains("300")));
+    }
+
+    #[test]
+    fn hard_limit_cannot_exceed_absolute_max() {
+        let c = Concurrency {
+            max_parallel: 4,
+            hard_limit: 9999,
+            group_limit: 3,
+        };
+        let (n, _) = c.resolve(Some(9999));
+        assert_eq!(n, Concurrency::ABSOLUTE_MAX as usize);
+    }
+
+    #[test]
+    fn zero_and_group_limit_are_clamped() {
+        let c = Concurrency {
+            max_parallel: 0,
+            hard_limit: 0,
+            group_limit: 0,
+        };
+        // 0 并发无意义，至少 1。
+        let (n, _) = c.resolve(None);
+        assert_eq!(n, 1);
+        assert_eq!(c.group_limit(), 1);
+    }
+
+    #[test]
+    fn concurrency_section_parses_from_json() {
+        let config: Config = serde_json::from_str(
+            r#"{"concurrency": {"maxParallel": 8, "hardLimit": 24, "groupLimit": 5}}"#,
+        )
+        .unwrap();
+        assert_eq!(config.concurrency.max_parallel, 8);
+        assert_eq!(config.concurrency.hard_limit, 24);
+        assert_eq!(config.concurrency.group_limit(), 5);
     }
 }

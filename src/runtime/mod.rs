@@ -3,6 +3,8 @@
 //! `execute` 必须立即返回句柄，真正工作放在后台线程；`poll` 读取共享状态，
 //! 保持非阻塞并观察取消标志。
 
+pub mod progress;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,7 +29,7 @@ pub struct Slot {
     /// 进度文案，供 Pending 阶段回显。
     progress: Mutex<String>,
     /// 结构化状态板；`Some` 时优先于纯文本进度。
-    board: Mutex<Option<Arc<crate::progress::Board>>>,
+    board: Mutex<Option<Arc<crate::runtime::progress::Board>>>,
 }
 
 impl Slot {
@@ -41,16 +43,13 @@ impl Slot {
     }
 
     /// 安装状态板，后续进度以它为唯一来源。
-    pub fn install_board(&self, board: Arc<crate::progress::Board>) {
+    pub fn install_board(&self, board: Arc<crate::runtime::progress::Board>) {
         *self.board.lock().unwrap_or_else(|p| p.into_inner()) = Some(board);
     }
 
     /// 取状态板（若已安装）。
-    pub fn board(&self) -> Option<Arc<crate::progress::Board>> {
-        self.board
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+    pub fn board(&self) -> Option<Arc<crate::runtime::progress::Board>> {
+        self.board.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     pub fn finish(&self, state: State) {
@@ -98,7 +97,7 @@ pub static HANDLES: ToolHandles<Arc<Slot>> = ToolHandles::new();
 #[derive(Default)]
 pub struct SessionGraph {
     pub session: Option<String>,
-    pub graph: crate::graph::Graph,
+    pub graph: crate::domain::graph::Graph,
 }
 
 /// 会话图注册表。

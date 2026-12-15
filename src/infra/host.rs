@@ -70,7 +70,8 @@ impl Host {
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_str(&text).map_err(|err| format!("宿主动作 {action:?} 返回非法 JSON: {err}"))
+        serde_json::from_str(&text)
+            .map_err(|err| format!("宿主动作 {action:?} 返回非法 JSON: {err}"))
     }
 
     /// 读取当前活跃工具名列表。
@@ -154,5 +155,4 @@ impl Host {
         self.call(RuntimeActionId::SendUserMessage, json!({ "text": text }))?;
         Ok(())
     }
-
 }
