@@ -240,6 +240,7 @@ impl Graph {
     pub fn mark_running(&mut self, id: &str) {
         if let Some(node) = self.get_mut(id) {
             node.status = Status::Running;
+            self.generation += 1;
         }
     }
 
@@ -248,6 +249,7 @@ impl Graph {
         if let Some(node) = self.get_mut(id) {
             node.status = Status::Done;
             node.note = Some(summary);
+            self.generation += 1;
         }
     }
 
@@ -255,20 +257,30 @@ impl Graph {
         if let Some(node) = self.get_mut(id) {
             node.status = Status::Failed;
             node.note = Some(reason);
+            self.generation += 1;
         }
     }
 
     /// 取消后把未开始的节点退回 pending，避免幽灵 running。
     pub fn reset_unstarted(&mut self) {
+        let mut changed = false;
         for node in &mut self.nodes {
             if node.status == Status::Running && node.note.is_none() {
                 node.status = Status::Pending;
+                changed = true;
             }
+        }
+        if changed {
+            self.generation += 1;
         }
     }
 
     /// 失败节点的下游传递式转 `skipped`。
+    ///
+    /// 只在真的改了状态时自增 `generation`：调用方靠它判断「是否需要落盘」，
+    /// 无条件自增会让纯读路径也触发写盘。
     pub fn propagate_failures(&mut self) {
+        let mut total = 0usize;
         loop {
             let mut changed = false;
             let blocked: Vec<String> = self
@@ -289,11 +301,16 @@ impl Graph {
                     node.status = Status::Skipped;
                     node.note = Some("上游节点失败".to_string());
                     changed = true;
+                    total += 1;
                 }
             }
             if !changed {
                 break;
             }
+        }
+        // 只在真的新增了 skipped 时自增，避免纯读路径触发落盘。
+        if total > 0 {
+            self.generation += 1;
         }
     }
 
@@ -438,5 +455,89 @@ mod tests {
     fn role_defaults_to_graph_default() {
         let g = graph(vec![spec("a", &[])]);
         assert_eq!(g.get("a").unwrap().role, "worker");
+    }
+
+    /// 回归：状态变更必须让 generation 自增。
+    ///
+    /// `with_graph` 靠 generation 判断是否需要落盘；早先 `mark_done` 等
+    /// 不改 generation，导致 dispatch 完成后磁盘仍是 pending，重启后
+    /// 已完成的工作全部丢失。
+    #[test]
+    fn status_changes_bump_generation() {
+        let mut graph = Graph::default();
+        graph
+            .set(
+                vec![NodeSpec {
+                    id: "a".into(),
+                    task: "A".into(),
+                    deps: vec![],
+                    role: Some("worker".into()),
+                    max_turns: None,
+                    timeout_seconds: None,
+                    expect_file: None,
+                    verify: None,
+                }],
+                "worker",
+                (8, 300),
+            )
+            .expect("建图失败");
+
+        let base = graph.generation;
+        graph.mark_running("a");
+        assert!(graph.generation > base, "mark_running 应自增");
+        let after_running = graph.generation;
+
+        graph.mark_done("a", "完成".into());
+        assert!(graph.generation > after_running, "mark_done 应自增");
+
+        let after_done = graph.generation;
+        graph.mark_failed("a", "失败".into());
+        assert!(graph.generation > after_done, "mark_failed 应自增");
+    }
+
+    /// 失败传播只在真的改了状态时自增，纯读不触发落盘。
+    #[test]
+    fn propagate_failures_bumps_only_when_changed() {
+        let mut graph = Graph::default();
+        graph
+            .set(
+                vec![
+                    NodeSpec {
+                        id: "a".into(),
+                        task: "A".into(),
+                        deps: vec![],
+                        role: Some("worker".into()),
+                        max_turns: None,
+                        timeout_seconds: None,
+                        expect_file: None,
+                        verify: None,
+                    },
+                    NodeSpec {
+                        id: "b".into(),
+                        task: "B".into(),
+                        deps: vec!["a".into()],
+                        role: Some("worker".into()),
+                        max_turns: None,
+                        timeout_seconds: None,
+                        expect_file: None,
+                        verify: None,
+                    },
+                ],
+                "worker",
+                (8, 300),
+            )
+            .expect("建图失败");
+
+        // 无失败节点：不应自增。
+        let base = graph.generation;
+        graph.propagate_failures();
+        assert_eq!(graph.generation, base, "无变化时不应自增");
+
+        // a 失败 → b 被跳过，应自增。
+        graph.mark_failed("a", "失败".into());
+        let after_fail = graph.generation;
+        graph.propagate_failures();
+        assert!(graph.generation > after_fail, "新增 skipped 应自增");
+        assert_eq!(graph.get("b").unwrap().status, Status::Skipped);
     }
 }

@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::domain::graph_store;
 use crate::runtime;
 
-use crate::tools::utils::params::{cwd_of, str_field};
+use crate::tools::utils::params::{cwd_of, session_of, str_field};
 use crate::tools::utils::result::result;
 
 /// 解析导出目标路径：相对路径按项目根解析，便于把图放进仓库。
@@ -62,13 +62,16 @@ pub fn load(params: &Value) -> Result<String, String> {
 }
 
 /// `agent_graph_clear`：清空当前图与磁盘快照。
-pub fn clear(_params: &Value) -> Result<String, String> {
-    let running = runtime::with_graph(None, |slot| slot.graph.is_running());
+pub fn clear(params: &Value) -> Result<String, String> {
+    // session 必须与 set/load 用同一来源，否则删错文件：
+    // 早先传 None，删的是 __default__.json，而真实文件是 <sessionId>.json。
+    let session = session_of(params);
+    let running = runtime::with_graph(session.as_deref(), |slot| slot.graph.is_running());
     if running {
         return Err("当前有波次在运行，等它结束后再清空".to_string());
     }
 
-    let before = runtime::with_graph(None, |slot| {
+    let before = runtime::with_graph(session.as_deref(), |slot| {
         let count = slot.graph.nodes.len();
         slot.graph = crate::domain::graph::Graph::default();
         count
@@ -76,7 +79,7 @@ pub fn clear(_params: &Value) -> Result<String, String> {
     // 内存清空后 generation 归零，with_graph 判定「未改动」不会自动落盘，
     // 因此这里显式删掉磁盘文件。
     if let Ok(cwd) = std::env::current_dir() {
-        graph_store::clear(&cwd, None);
+        graph_store::clear(&cwd, session.as_deref());
     }
 
     Ok(result(
