@@ -110,12 +110,46 @@ pub struct GraphSlot {
 /// 进程级任务图。
 static GRAPH: Mutex<Option<GraphSlot>> = Mutex::new(None);
 
-/// 在全局任务图上做一次读改写。
+/// 在全局任务图上做一次读改写，**改动后自动落盘**。
 ///
 /// `session` 参数保留以兼容既有调用方，**不参与定位**。
+///
+/// 自动保存放这里而不是各个调用点：图有 7 处读写入口，逐个加保存必然
+/// 漏掉某一个。集中到唯一的访问函数后，「只要图变了就一定会写盘」成为
+/// 结构保证。
 pub fn with_graph<R>(_session: Option<&str>, f: impl FnOnce(&mut GraphSlot) -> R) -> R {
     let mut guard = GRAPH.lock().unwrap_or_else(|p| p.into_inner());
-    f(guard.get_or_insert_with(GraphSlot::default))
+    let slot = guard.get_or_insert_with(GraphSlot::default);
+    // 版本号用于判断本次调用是否真的改动了图：纯读（如 show）不必写盘。
+    let before = slot.graph.generation;
+    let out = f(slot);
+    let changed = slot.graph.generation != before;
+    let snapshot = slot.graph.clone();
+    drop(guard);
+
+    // 锁外落盘：写文件较慢，不应占着图锁。
+    if changed {
+        crate::domain::graph_store::save(&snapshot);
+    }
+    out
+}
+
+/// 从磁盘恢复任务图（会话启动时调用一次）。
+///
+/// 已有内存图时不覆盖：内存里的永远比磁盘新。
+pub fn restore_graph_from_disk() {
+    let mut guard = GRAPH.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.as_ref().is_some_and(|s| !s.graph.nodes.is_empty()) {
+        return;
+    }
+    match crate::domain::graph_store::load() {
+        Some(graph) => {
+            *guard = Some(GraphSlot { graph });
+        }
+        None => {
+            let _ = guard.get_or_insert_with(GraphSlot::default);
+        }
+    }
 }
 
 /// 新建并登记一次调用的句柄。

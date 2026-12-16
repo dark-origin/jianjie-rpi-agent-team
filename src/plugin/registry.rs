@@ -75,6 +75,12 @@ const EXECUTORS: [rpi_plugin_sdk::ToolExecuteFn; 7] = [
 pub fn register(api: &PluginApi) -> i32 {
     dispatch::install_host(api);
 
+    // 从磁盘恢复上次的任务图：会话重启后能接着跑，不用从头建图。
+    //
+    // 放在注册期而不是首次工具调用时，是为了让 `agent_plan action=show`
+    // 在会话开头就能看到旧图。
+    crate::runtime::restore_graph_from_disk();
+
     if let Some(register_event) = api.register_event_handler {
         for tag in [EventTag::SessionStart, EventTag::SessionTree] {
             if register_event(tag, session_event_fn(), api.user_data) != 0 {

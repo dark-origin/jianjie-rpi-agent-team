@@ -30,7 +30,11 @@ impl Status {
 }
 
 /// 一个任务节点。
-#[derive(Debug, Clone, Serialize)]
+///
+/// 双向可序列化：既要能写进 `graph.json`（Serialize），也要能从那里读回来
+/// 继续跑（Deserialize）。`status` 与 `note` 一并持久化，重启后才知道
+/// 哪些节点已经完成。
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Node {
     pub id: String,
     pub task: String,
@@ -71,7 +75,9 @@ pub struct NodeSpec {
 }
 
 /// 整张图。
-#[derive(Debug, Clone, Default, Serialize)]
+///
+/// `generation` 不落盘：它只是进程内的过期检测计数器，重启后重新计数。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Graph {
     pub nodes: Vec<Node>,
     /// 每次结构性改动自增，用于识别过期的波次结果。
