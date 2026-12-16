@@ -95,6 +95,28 @@ impl Host {
         Ok(())
     }
 
+    /// 读取当前模型的 `(provider, model)`。
+    ///
+    /// 读取失败返回 `None`，调用方按需降级。用于进入模式前记录前态，
+    /// 以便退出时还原。
+    pub fn execution_context(&self) -> Result<(String, String), String> {
+        let value = self.call(RuntimeActionId::GetExecutionContext, json!({}))?;
+        let model = value
+            .get("model")
+            .ok_or_else(|| "宿主未返回 model 字段".to_string())?;
+        let model_id = model
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "宿主返回的 model 缺少 id".to_string())?
+            .to_string();
+        let provider = model
+            .get("provider")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_default();
+        Ok((provider, model_id))
+    }
+
     /// 切换模型；`provider` 可省略（宿主按 id 解析）。
     ///
     /// 参数形状在不同宿主版本上可能不同，因此按候选形状依次尝试，第一个成功即用。

@@ -213,13 +213,13 @@ graph TD
 
 ### 内置模式
 
-| 模式 | 工具数 | 用途 |
-|---|---|---|
-| `build` | 9 | 直接实现，可派发全部角色 |
-| `plan` | 5 | 只读探索，产出业务规格到 `.spec/` |
-| `orchestrator` | 7 | 拆 WBS → `ask_user` 审批 → 建图并行派发 |
-| `research` | 5 | 只读调查与问答 |
-| `test` | 65 | 全工具全角色，扩展自测专用 |
+| 模式 | 工具数 | 模型 | 用途 |
+|---|---|---|---|
+| `build` | 9 | 继承当前 | 直接实现，可派发全部角色 |
+| `plan` | 5 | `opendesign/kimi-k2.7-code` | 只读探索，产出业务规格到 `.spec/` |
+| `orchestrator` | 7 | `opendesign/kimi-k2.7-code` | 拆 WBS → `ask_user` 审批 → 建图并行派发 |
+| `research` | 5 | `magpie/group/fastest-first` | 只读调查与问答 |
+| `test` | 65 | 继承当前 | 全工具全角色，扩展自测专用 |
 
 ---
 

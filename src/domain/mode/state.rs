@@ -138,6 +138,18 @@ pub struct Switched {
 }
 
 /// 进入某个模式。
+/// 状态栏文本：模式名 + 目标模型名（若该模式配置了模型）。
+///
+/// TUI 顶部的模型指示器由宿主控制，不响应插件触发的临时 `SetModel`
+/// （rpi 1.2.1 changelog: "keep temporary model switches out of
+/// settings.json"）。因此在状态栏显式带上模型名，让切换结果在 TUI 可见。
+fn status_text(spec: &ModeSpec) -> String {
+    match &spec.model {
+        Some(model) => format!("模式: {} · {}", spec.label, model.model),
+        None => format!("模式: {}", spec.label),
+    }
+}
+
 pub fn enter(host: &Host, spec: &ModeSpec) -> Result<Switched, String> {
     let current = snapshot();
     if current.active.as_deref() == Some(spec.name.as_str()) {
@@ -151,6 +163,8 @@ pub fn enter(host: &Host, spec: &ModeSpec) -> Result<Switched, String> {
     let mut warnings = Vec::new();
 
     // 1. 记录前态：仅在首次进入时记录，避免链式切换丢失原始状态。
+    //
+    //    模型也要记——退出模式时要还原回进入前的模型，否则切出去就回不来。
     let previous = match current.previous.clone() {
         Some(previous) => previous,
         None => {
@@ -158,10 +172,16 @@ pub fn enter(host: &Host, spec: &ModeSpec) -> Result<Switched, String> {
             if tools.is_none() {
                 warnings.push("未能读取原始工具列表，退出模式时可能无法完整还原".to_string());
             }
+            // 读当前模型，供退出时还原。失败只记录原始模型缺失，不影响进入。
+            let (model, provider) = host
+                .execution_context()
+                .ok()
+                .map(|(provider, model)| (Some(model), Some(provider)))
+                .unwrap_or((None, None));
             Previous {
                 tools,
-                model: None,
-                provider: None,
+                model,
+                provider,
             }
         }
     };
@@ -191,7 +211,7 @@ pub fn enter(host: &Host, spec: &ModeSpec) -> Result<Switched, String> {
     };
     store(next.clone());
     let _ = host.append_entry(ENTRY, serde_json::to_value(&next).unwrap_or(Value::Null));
-    let _ = host.set_status(STATUS_KEY, &format!("模式: {}", spec.label));
+    let _ = host.set_status(STATUS_KEY, &status_text(spec));
 
     Ok(Switched {
         mode: spec.name.clone(),
@@ -210,6 +230,15 @@ pub fn exit(host: &Host) -> Result<Option<String>, String> {
     if let Some(previous) = &current.previous {
         if let Some(tools) = &previous.tools {
             let _ = host.set_active_tools(tools);
+        }
+        // 还原进入模式前的模型；原始模型读不到就跳过，保持当前模型。
+        if let (Some(model), Some(provider)) = (&previous.model, &previous.provider) {
+            if let Err(err) = host.set_model(Some(provider.as_str()), model) {
+                crate::infra::diag::log_error(
+                    "mode.exit",
+                    &format!("还原模型失败（{model}）：{err}"),
+                );
+            }
         }
     }
 
@@ -237,12 +266,21 @@ pub fn restore(host: &Host, loaded: &Loaded) -> Result<ModeState, String> {
         None => ModeState::default(),
     };
 
-    // 重启后工具集需要重新对齐到当前模式。
+    // 重启后工具集需要重新对齐到当前模式，模型也要重放——否则
+    // 模式状态虽持久化了，模型切换却随进程消失，重启后静默退回默认。
     if let Some(name) = restored.active.as_deref() {
         match loaded.modes.get(name) {
             Some(spec) => {
                 let _ = host.set_active_tools(&spec.tools);
-                let _ = host.set_status(STATUS_KEY, &format!("模式: {}", spec.label));
+                if let Some(model) = &spec.model {
+                    if let Err(err) = host.set_model(model.provider.as_deref(), &model.model) {
+                        crate::infra::diag::log_error(
+                            "mode.restore",
+                            &format!("恢复模型失败（{}）：{err}", model.model),
+                        );
+                    }
+                }
+                let _ = host.set_status(STATUS_KEY, &status_text(spec));
             }
             None => {
                 // 模式文件已被删除，退回未激活状态。
@@ -329,6 +367,19 @@ mod tests {
             body: "你是 Plan。".into(),
             source: std::path::PathBuf::from("plan.md"),
         }
+    }
+
+    /// 状态栏文本必须包含模型名，否则模型切换在 TUI 不可见。
+    #[test]
+    fn status_text_shows_model_when_configured() {
+        let mut s = spec("plan", vec![]);
+        assert_eq!(status_text(&s), "模式: 规划");
+
+        s.model = Some(crate::domain::mode::config::ModelSpec {
+            provider: Some("opendesign".into()),
+            model: "kimi-k2.7-code".into(),
+        });
+        assert_eq!(status_text(&s), "模式: 规划 · kimi-k2.7-code");
     }
 
     #[test]
@@ -456,5 +507,27 @@ mod tests {
         store(ModeState::default());
         assert!(snapshot().allows_subagent("worker", true));
         assert!(!snapshot().allows_subagent("worker", false));
+    }
+
+    /// 退出模式要还原模型，前提是前态的 model/provider 会随状态持久化。
+    #[test]
+    fn previous_model_is_serialized() {
+        let prev = Previous {
+            tools: Some(vec!["read".into()]),
+            model: Some("deepseek-v4.1-flash".into()),
+            provider: Some("opendesign".into()),
+        };
+        let value = serde_json::to_value(&prev).expect("应能序列化");
+        assert_eq!(
+            value["model"].as_str().unwrap(),
+            "deepseek-v4.1-flash",
+            "model 必须落盘，否则重启后退出模式无法还原"
+        );
+        assert_eq!(value["provider"].as_str().unwrap(), "opendesign");
+
+        // 反向验证：反序列化回来仍完整。
+        let back: Previous = serde_json::from_value(value).expect("应能反序列化");
+        assert_eq!(back.model.as_deref(), Some("deepseek-v4.1-flash"));
+        assert_eq!(back.provider.as_deref(), Some("opendesign"));
     }
 }

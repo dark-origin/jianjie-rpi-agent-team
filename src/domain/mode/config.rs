@@ -590,4 +590,29 @@ mod tests {
             );
         }
     }
+
+    /// 校验：配置了 model 的模式能被正确解析。
+    ///
+    /// 模式切换不换模型的典型原因是 frontmatter 里根本没有 `model` 字段；
+    /// 这条测试锁住「写了就能读到」这个前提。
+    #[test]
+    fn modes_with_model_are_parsed() {
+        let Some(home) = crate::infra::paths::agent_home() else {
+            return;
+        };
+        if !home.join("agent-team").is_dir() {
+            return;
+        }
+        let loaded = Loaded::load(None);
+        // 只校验用户目录里确实配了 model 的那些模式，避免测试依赖具体环境。
+        for (name, spec) in &loaded.modes {
+            if let Some(model) = &spec.model {
+                assert!(
+                    !model.model.trim().is_empty(),
+                    "模式 `{name}` 的 model 为空"
+                );
+                println!("{name} -> {:?}/{}", model.provider, model.model);
+            }
+        }
+    }
 }

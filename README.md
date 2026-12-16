@@ -135,7 +135,7 @@ submit:
   required: true
   param: plan
 injectAs: append
-model: { provider: opendesign, model: deepseek-v4.1-flash }
+model: { provider: opendesign, model: deepseek-v4.1-flash }   # 可选：进入该模式时切换模型
 ---
 
 （模式提示词正文）

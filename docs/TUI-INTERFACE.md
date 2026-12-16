@@ -13,6 +13,30 @@
 | 工具进度 | `partial` 回调 | tool-message-progress 实时行 |
 | 状态栏 | `SetStatus`（action 18） | 内置 footer 追加段 |
 
+状态栏文本格式：
+
+```text
+模式: 规划 · kimi-k2.7-code     # 该模式配了 model
+模式: 执行                       # 未配 model，继承当前
+```
+
+> **为什么状态栏要带模型名**：rpi 1.2.1 把插件触发的 `SetModel` 当作
+> 临时切换（changelog: "keep temporary model switches out of settings.json"），
+> TUI 顶部的模型指示器不会刷新。状态栏是扩展唯一能控制的显示面，
+> 因此在切换时显式带上目标模型名，让结果可见。
+
+### 模型切换的持久化边界
+
+| 维度 | 行为 |
+|---|---|
+| **本次会话** | 进入模式即切到配置的模型，子 Agent 继承 |
+| **退出模式** | 还原进入前的模型（前态的 `model`/`provider` 随状态持久化） |
+| **重启会话** | `restore()` 重放模式，同时重新应用其模型绑定 |
+| **顶部模型指示器** | **不刷新**——宿主只在自身切换时 emit `model_select`，插件无法驱动 |
+
+模型绑定随模式状态一起落盘到会话分支的 custom entry，因此**跨重启的持久化
+已实现**；不持久化的只是「宿主顶部指示器的显示」，两者是不同层面的事。
+
 ## 2. `/agents`
 
 ```text
@@ -119,6 +143,8 @@ default = build  →  build → orchestrator → plan → research → test → 
 | 长按 | 只响应 `press`，忽略 `release` / `repeat`，不会连跳 |
 | 切换失败（配置损坏） | 保留原模式，日志记 `shortcut.mode` 错误 |
 | 输入框有文本 | 不影响文本内容 |
+| 模式配了 `model` | 切换时**同时换模型**（实测有效） |
+| 模式未配 `model` | 模型保持不变，不报错 |
 
 ### 实现说明
 
