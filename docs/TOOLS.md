@@ -7,9 +7,63 @@
 
 ---
 
-## 1. 派发面（4 个）
+## 1. 工具总览（按分类）
 
-### `agent_task`
+11 个工具分 4 类。**先看这张表定位工具，再看第 2 节的详细参数。**
+
+| 分类 | 工具 | 应用场景 | 关键参数 | 前置条件 | 幂等 |
+|---|---|---|---|---|---|
+| **派发** | `agent_task` | 单点任务：评审一个文件、定位一个符号、修一个已知错误 | `task`（必填，≤20KB）<br>`role`、`maxTurns`、`timeoutSeconds` | 已进入模式 | ✅ |
+| **派发** | `agent_plan` | 多任务有依赖时建 DAG；查看当前图 | `action`<br>`nodes`/`addNodes`/`setDeps`/`reset` | 无波次运行（改图时） | ❌ 按 action |
+| **派发** | `agent_dispatch` | 并行执行一波；按完成顺序收集结果 | `maxParallel`（1–64） | 已进模式 + 有就绪节点 | ❌ 每波改变状态 |
+| **派发** | `agent_roles` | 派发前确认角色名；查模型与工具白名单 | 无 | 无 | ✅ |
+| **图管理** | `agent_graph_export` | 把 DAG 画成 mermaid 贴文档；导出 json 给外部工具 | `format`（mermaid/dot/json）<br>`path`（可选） | 图非空（否则只提示不落盘） | ✅ |
+| **图管理** | `agent_graph_load` | 跨机器迁移；从版本控制取回图 | `path`（必填） | 无波次运行 | ❌ 替换整图 |
+| **图管理** | `agent_graph_clear` | 开始新任务；替代空 `set` | 无 | 无波次运行 | ✅ |
+| **模式** | `mode_switch` | 在 build/plan/orchestrator/research/test 间切换 | `action`（list/enter/exit）<br>`mode` | 无 | ✅ |
+| **模式** | `mode_current` | 确认当前模式；排查「为什么派发被拒」 | 无 | 无 | ✅ |
+| **模式** | `mode_submit` | plan 模式提交方案后退出 | 由模式的 `submit.param` 决定 | 已进入模式 | ❌ 退出后状态变化 |
+| **诊断** | `agent_session_probe` | 确认哪种来源能拿到真实会话 UUID | 无 | 无 | ✅ |
+
+### 分类速查
+
+```mermaid
+graph LR
+    subgraph 派发["派发（4）"]
+        A1[agent_task]
+        A2[agent_plan]
+        A3[agent_dispatch]
+        A4[agent_roles]
+    end
+    subgraph 图管理["图管理（3）"]
+        B1[agent_graph_export]
+        B2[agent_graph_load]
+        B3[agent_graph_clear]
+    end
+    subgraph 模式["模式（3）"]
+        C1[mode_switch]
+        C2[mode_current]
+        C3[mode_submit]
+    end
+    subgraph 诊断["诊断（1）"]
+        D1[agent_session_probe]
+    end
+```
+
+### 「幂等」列的含义
+
+| 值 | 含义 | 影响 |
+|---|---|---|
+| ✅ | 同样参数重复调用结果不变 | 可安全重试 |
+| ❌ | 重复调用会改变状态 | 重试前先确认前一次结果 |
+
+**为什么重要**：网络抖动或超时导致工具调用失败时，只有幂等工具能直接重试。
+
+---
+
+## 2. 工具参数详解
+
+### 2.1 `agent_task`
 
 把一个自包含任务派给指定角色的单个子进程，跑完返回结果。
 
@@ -29,9 +83,7 @@
 
 **前置**：未进入模式且 `allowUnknownSubagents: false` 时会被白名单拒绝。
 
----
-
-### `agent_plan`
+### 2.2 `agent_plan`
 
 编辑会话级任务图（DAG）。只建图，不执行。
 
@@ -72,9 +124,7 @@
 
 **持久化**：每次图变动自动写 `~/.rpi/agent/graph.json`（原子写：临时文件 + 改名）。
 
----
-
-### `agent_dispatch`
+### 2.3 `agent_dispatch`
 
 推进**一波**：本波开始时依赖全部 `done` 的 pending 节点并行启动。
 
@@ -102,9 +152,7 @@
 
 **资源警告**：每个子 Agent 是完整 rpi 子进程。并发 32 意味着同时跑 32 份进程。
 
----
-
-### `agent_roles`
+### 2.4 `agent_roles`
 
 列出本机所有角色及其配置。
 
@@ -113,7 +161,7 @@
 **输出列**：`角色 | 说明 | 提示词 | 模型 | 工具 | maxTurns | timeout`
 
 | 列 | 含义 |
-|---|---|
+|---|---|---|
 | 说明 | 角色 frontmatter 的 `description` |
 | 提示词 | `已加载` = 有正文；`缺失` = 文件存在但正文空 |
 | 模型 | `继承调用方` = 未配置 |
@@ -123,11 +171,7 @@
 
 **特性**：每次调用都重新读盘，无缓存；改配置后立即反映，不需要重启。
 
----
-
-## 2. 任务图生命周期（3 个）
-
-### `agent_graph_export`
+### 2.5 `agent_graph_export`
 
 把当前任务图导出为可视化格式。
 
@@ -157,9 +201,7 @@ graph TD
     a --> b
 ```
 
----
-
-### `agent_graph_load`
+### 2.6 `agent_graph_load`
 
 从 JSON 文件加载任务图，**替换**当前图。
 
@@ -175,9 +217,7 @@ graph TD
 
 **语义**：替换而非合并。节点 id 冲突时合并规则会非常复杂，替换语义更清晰。
 
----
-
-### `agent_graph_clear`
+### 2.7 `agent_graph_clear`
 
 清空内存图 + 删除磁盘快照。
 
@@ -189,11 +229,7 @@ graph TD
 
 **实现细节**：内存清空后 `generation` 归零，`with_graph` 会判定「未改动」而不自动落盘，因此这里显式删除文件。
 
----
-
-## 3. 模式面（3 个）
-
-### `mode_switch`
+### 2.8 `mode_switch`
 
 | 参数 | 说明 |
 |---|---|
@@ -204,9 +240,7 @@ graph TD
 
 进入模式会同时改写三样东西：系统提示词追加段、活跃工具集、可选模型。状态写进进程级全局槽（不是会话分支）。
 
----
-
-### `mode_current`
+### 2.9 `mode_current`
 
 报告当前模式、可用工具清单、可派发角色。
 
@@ -214,9 +248,7 @@ graph TD
 
 **场景**：确认所处模式；排查「为什么派发被拒」。
 
----
-
-### `mode_submit`
+### 2.10 `mode_submit`
 
 统一退出工具。`submit.required` 的模式必须先提交内容才能退出。
 
@@ -226,11 +258,7 @@ graph TD
 
 **场景**：plan 模式提交方案后退出。未进入模式时调用会报错。
 
----
-
-## 4. 诊断（1 个）
-
-### `agent_session_probe`
+### 2.11 `agent_session_probe`
 
 对比 `__rpi.sessionId` 与 `GetExecutionContext.sessionId`，判断哪种来源能拿到稳定会话 UUID。
 
@@ -242,7 +270,7 @@ graph TD
 
 ---
 
-## 5. 附带能力（非工具）
+## 3. 附带能力（非工具）
 
 ### 斜杠命令
 
@@ -263,9 +291,9 @@ graph TD
 
 ---
 
-## 6. 工具关系图
+## 4. 工具关系图
 
-### 6.1 全景视图
+### 4.1 全景视图
 
 按调用顺序与依赖关系组织。实线表示数据/控制流，虚线表示前置条件。
 
@@ -316,7 +344,7 @@ graph TB
     style diag fill:#f0f0f0
 ```
 
-### 6.2 派发决策树
+### 4.2 派发决策树
 
 不确定该用哪个派发工具时，按此判断。
 
@@ -349,7 +377,7 @@ graph TD
     style Done fill:#e8f4ea
 ```
 
-### 6.3 任务图状态机
+### 4.3 任务图状态机
 
 节点在 `agent_dispatch` 驱动下的状态流转。
 
@@ -378,7 +406,7 @@ stateDiagram-v2
 
 ---
 
-## 7. 应用场景与交互时序
+## 5. 应用场景与交互时序
 
 三个完整场景，从简到繁。每个场景都给出**实际调用序列**与**时序图**。
 
@@ -608,7 +636,7 @@ sequenceDiagram
 
 ---
 
-## 8. 持久化数据
+## 6. 持久化数据
 
 
 | 文件 | 内容 |
@@ -621,7 +649,7 @@ sequenceDiagram
 
 ---
 
-## 9. 与宿主原生工具的重叠
+## 7. 与宿主原生工具的重叠
 
 宿主另有 4 个语义相近的工具：
 
