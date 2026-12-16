@@ -17,12 +17,12 @@ extern "C" fn execute_task(
 ) -> StepHandle {
     dispatch::start("agent_task", params, free_params)
 }
-extern "C" fn execute_plan(
+extern "C" fn execute_graph(
     _: StbStringRef,
     params: StbString,
     free_params: Option<rpi_plugin_sdk::FreeStringFn>,
 ) -> StepHandle {
-    dispatch::start("agent_plan", params, free_params)
+    dispatch::start("agent_graph", params, free_params)
 }
 extern "C" fn execute_dispatch(
     _: StbStringRef,
@@ -37,27 +37,6 @@ extern "C" fn execute_roles(
     free_params: Option<rpi_plugin_sdk::FreeStringFn>,
 ) -> StepHandle {
     dispatch::start("agent_roles", params, free_params)
-}
-extern "C" fn execute_graph_export(
-    _: StbStringRef,
-    params: StbString,
-    free_params: Option<rpi_plugin_sdk::FreeStringFn>,
-) -> StepHandle {
-    dispatch::start("agent_graph_export", params, free_params)
-}
-extern "C" fn execute_graph_load(
-    _: StbStringRef,
-    params: StbString,
-    free_params: Option<rpi_plugin_sdk::FreeStringFn>,
-) -> StepHandle {
-    dispatch::start("agent_graph_load", params, free_params)
-}
-extern "C" fn execute_graph_clear(
-    _: StbStringRef,
-    params: StbString,
-    free_params: Option<rpi_plugin_sdk::FreeStringFn>,
-) -> StepHandle {
-    dispatch::start("agent_graph_clear", params, free_params)
 }
 extern "C" fn execute_session_probe(
     _: StbStringRef,
@@ -89,14 +68,11 @@ extern "C" fn execute_mode_submit(
 }
 
 /// 工具执行器，与 [`TOOL_NAMES`] 下标严格一一对应。
-const EXECUTORS: [rpi_plugin_sdk::ToolExecuteFn; 11] = [
+const EXECUTORS: [rpi_plugin_sdk::ToolExecuteFn; 8] = [
     execute_task,
-    execute_plan,
+    execute_graph,
     execute_dispatch,
     execute_roles,
-    execute_graph_export,
-    execute_graph_load,
-    execute_graph_clear,
     execute_session_probe,
     execute_mode_switch,
     execute_mode_current,
@@ -111,7 +87,7 @@ pub fn register(api: &PluginApi) -> i32 {
     //
     // 放在注册期而不是首次工具调用时，是为了让 `agent_plan action=show`
     // 在会话开头就能看到旧图。
-    crate::runtime::restore_graph_from_disk();
+    crate::runtime::restore_graph_from_disk(None);
 
     if let Some(register_event) = api.register_event_handler {
         for tag in [EventTag::SessionStart, EventTag::SessionTree] {

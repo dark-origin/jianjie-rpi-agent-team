@@ -117,7 +117,7 @@ static GRAPH: Mutex<Option<GraphSlot>> = Mutex::new(None);
 /// 自动保存放这里而不是各个调用点：图有 7 处读写入口，逐个加保存必然
 /// 漏掉某一个。集中到唯一的访问函数后，「只要图变了就一定会写盘」成为
 /// 结构保证。
-pub fn with_graph<R>(_session: Option<&str>, f: impl FnOnce(&mut GraphSlot) -> R) -> R {
+pub fn with_graph<R>(session: Option<&str>, f: impl FnOnce(&mut GraphSlot) -> R) -> R {
     let mut guard = GRAPH.lock().unwrap_or_else(|p| p.into_inner());
     let slot = guard.get_or_insert_with(GraphSlot::default);
     // 版本号用于判断本次调用是否真的改动了图：纯读（如 show）不必写盘。
@@ -129,7 +129,9 @@ pub fn with_graph<R>(_session: Option<&str>, f: impl FnOnce(&mut GraphSlot) -> R
 
     // 锁外落盘：写文件较慢，不应占着图锁。
     if changed {
-        crate::domain::graph_store::save(&snapshot);
+        if let Ok(cwd) = std::env::current_dir() {
+            crate::domain::graph_store::save(&cwd, session, &snapshot);
+        }
     }
     out
 }
@@ -137,12 +139,18 @@ pub fn with_graph<R>(_session: Option<&str>, f: impl FnOnce(&mut GraphSlot) -> R
 /// 从磁盘恢复任务图（会话启动时调用一次）。
 ///
 /// 已有内存图时不覆盖：内存里的永远比磁盘新。
-pub fn restore_graph_from_disk() {
+/// `session` 由调用方提供；注册期拿不到会话标识时传 `None`，
+/// 会退化为 `__default__.json`。
+pub fn restore_graph_from_disk(session: Option<&str>) {
     let mut guard = GRAPH.lock().unwrap_or_else(|p| p.into_inner());
     if guard.as_ref().is_some_and(|s| !s.graph.nodes.is_empty()) {
         return;
     }
-    match crate::domain::graph_store::load() {
+    let Ok(cwd) = std::env::current_dir() else {
+        let _ = guard.get_or_insert_with(GraphSlot::default);
+        return;
+    };
+    match crate::domain::graph_store::load(&cwd, session) {
         Some(graph) => {
             *guard = Some(GraphSlot { graph });
         }

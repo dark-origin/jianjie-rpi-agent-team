@@ -31,21 +31,21 @@ pub fn tool_schema(name: &str) -> Value {
             },
             "required": ["task"]
         }),
-        "agent_plan" => json!({
+        "agent_graph" => json!({
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["set", "update", "show"],
-                    "description": "set 替换整图；update 局部改图；show 渲染当前图（默认）。"
+                    "enum": ["show", "set", "update", "load", "clear"],
+                    "description": "show 渲染节点表格（默认）；set 用 nodes 替换整图；update 局部增删改；load 从文件替换整图；clear 清空。"
                 },
                 "role": {
                     "type": "string",
-                    "description": "未在节点上声明 role 时使用的默认角色。"
+                    "description": "action=set/update 时，节点未声明 role 使用的默认角色。"
                 },
                 "nodes": {
                     "type": "array",
-                    "description": "action=set 时的节点数组。",
+                    "description": "action=set 时的节点数组，必须非空。",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -87,49 +87,14 @@ pub fn tool_schema(name: &str) -> Value {
                     "type": "array",
                     "items": { "type": "string" },
                     "description": "action=update 时把节点退回 pending。"
-                }
-            }
-        }),
-        "agent_dispatch" => json!({
-            "type": "object",
-            "properties": {
-                "maxParallel": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 64,
-                    "description": "本波并发上限。缺省取 config.json 的 concurrency.maxParallel；超过 concurrency.hardLimit 时被夹到该值并在结果中回舸说明。绝对上限 64。"
+                },
+                "path": {
+                    "type": "string",
+                    "description": "action=load 时的输入路径（必填）。相对路径按项目根解析。"
                 }
             }
         }),
         "agent_roles" => json!({
-            "type": "object",
-            "properties": {}
-        }),
-        "agent_graph_export" => json!({
-            "type": "object",
-            "properties": {
-                "format": {
-                    "type": "string",
-                    "enum": ["mermaid", "dot", "json"],
-                    "description": "导出格式，缺省 mermaid。mermaid 可直接贴入 Markdown；dot 交给 Graphviz 渲染；json 与 graph.json 结构一致。"
-                },
-                "path": {
-                    "type": "string",
-                    "description": "写入路径。相对路径按项目根解析；不传则只返回内容不落盘。"
-                }
-            }
-        }),
-        "agent_graph_load" => json!({
-            "type": "object",
-            "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "要加载的 JSON 文件路径，相对路径按项目根解析。加载会替换当前图；Running 节点退回 pending。"
-                }
-            },
-            "required": ["path"]
-        }),
-        "agent_graph_clear" => json!({
             "type": "object",
             "properties": {}
         }),
@@ -165,23 +130,14 @@ pub fn tool_description(name: &str) -> &'static str {
         "agent_task" => {
             "Run one bounded task in a fresh rpi subprocess as a named role. The role's prompt file, model binding and tool allowlist are applied to the child, so each role behaves consistently across calls. Pass a self-contained task; the child cannot see this conversation and cannot delegate further."
         }
-        "agent_plan" => {
-            "Author or edit the session task graph (a DAG). Nodes carry id, task, deps and an optional role plus expectFile/verify acceptance. Completion is written only by agent_dispatch; there is no way to hand-mark a node done. Cycles, unknown ids and unknown deps are rejected in code."
+        "agent_graph" => {
+            "Read, edit and manage the session task graph (a DAG). Actions: show renders the node table; set replaces the whole graph from `nodes`; update patches nodes/deps in place; load replaces the graph from a file; clear wipes it. Nodes carry id, task, deps and an optional role plus expectFile/verify acceptance. Completion is written only by agent_dispatch; there is no way to hand-mark a node done. Cycles, unknown ids and unknown deps are rejected in code. Mutating actions are refused while a wave is running."
         }
         "agent_dispatch" => {
             "Run one wave of the task graph: every pending node whose dependencies are all done starts now, up to maxParallel at once. Newly unblocked nodes wait for the next call, so results can reshape the graph. A node without a passing expectFile/verify is recorded failed even if the child exited 0. Concurrency is configurable via config.json (concurrency.maxParallel / hardLimit) and is hard-capped at 64; each agent is a full subprocess, so raising it costs real memory."
         }
         "agent_roles" => {
             "List the roles discoverable on this machine with their description, prompt source, model binding, tool allowlist and budgets. Use it before delegating to confirm which role names exist."
-        }
-        "agent_graph_export" => {
-            "Export the current task graph as mermaid, dot or json. Use it when the node table from agent_plan is hard to read: mermaid shows parallel vs serial structure at a glance and pastes directly into Markdown. Pass `path` to write a file; omit it to just return the text."
-        }
-        "agent_graph_load" => {
-            "Replace the current task graph with one read from a JSON file. Running nodes are reset to pending because their subprocesses are certainly dead. Rejects the load while a wave is running; use it to move a graph between machines or restore one from version control."
-        }
-        "agent_graph_clear" => {
-            "Clear the task graph from memory and remove its on-disk snapshot. Rejects the call while a wave is running. Prefer this over overwriting with an empty `agent_plan set`, which is not allowed."
         }
         "agent_session_probe" => {
             "Temporary diagnostic: compare the injected __rpi.sessionId with the one returned by GetExecutionContext, to find which source can be trusted for persisting the task graph under a stable id."

@@ -1,4 +1,4 @@
-//! `agent_plan`：建图 / 改图 / 展示。
+//! 图编辑：建图（set）、改图（update）、查看（show）。
 
 use serde_json::Value;
 
@@ -6,12 +6,20 @@ use crate::domain::graph::{Graph, Node, NodeSpec, Status};
 use crate::domain::mode::config::Loaded;
 use crate::runtime::{self, GraphSlot};
 
-use super::params::{cwd_of, session_of, str_field, string_list};
-use super::planning::result;
+use crate::tools::params::{cwd_of, session_of, str_field, string_list};
+use crate::tools::planning::result;
 
-/// `agent_plan`：建图 / 改图 / 展示。
-pub fn run(params: &Value) -> Result<String, String> {
-    let action = str_field(params, "action").unwrap_or("show");
+/// `show`：输出节点表格。
+pub fn show(params: &Value) -> Result<String, String> {
+    let session = session_of(params);
+    runtime::with_graph(session.as_deref(), |state: &mut GraphSlot| {
+        let text = state.graph.render();
+        Ok(result(text, state.graph.to_value()))
+    })
+}
+
+/// `set`：用参数替换整图。
+pub fn set(params: &Value) -> Result<String, String> {
     let session = session_of(params);
     let cwd = cwd_of(params);
     let loaded = Loaded::load(cwd.as_deref());
@@ -20,60 +28,61 @@ pub fn run(params: &Value) -> Result<String, String> {
         loaded.config.defaults.timeout_seconds,
     );
 
-    match action {
-        "show" => runtime::with_graph(session.as_deref(), |state: &mut GraphSlot| {
-            let text = state.graph.render();
-            Ok(result(text, state.graph.to_value()))
-        }),
-        "set" => {
-            let raw = params.get("nodes").ok_or("action=set 需要 nodes 数组")?;
-            if raw.as_array().map(|a| a.is_empty()).unwrap_or(true) {
-                return Err("nodes 必须是非空数组".to_string());
-            }
-            let specs: Vec<NodeSpec> = serde_json::from_value(raw.clone())
-                .map_err(|err| format!("nodes 解析失败: {err}"))?;
-            let default_role = str_field(params, "role").unwrap_or("worker");
-            runtime::with_graph(session.as_deref(), |state: &mut GraphSlot| {
-                if state.graph.is_running() {
-                    return Err("调度正在运行，请等本波结束后再改图".to_string());
-                }
-                state.graph.set(specs, default_role, defaults)?;
-                let text = state.graph.render();
-                Ok(result(text, state.graph.to_value()))
-            })
-        }
-        "update" => {
-            let added: Vec<NodeSpec> = params
-                .get("addNodes")
-                .filter(|v| !v.is_null())
-                .map(|v| serde_json::from_value(v.clone()))
-                .transpose()
-                .map_err(|err| format!("addNodes 解析失败: {err}"))?
-                .unwrap_or_default();
-            let removed = string_list(params, "removeIds")?;
-            let reset = string_list(params, "reset")?;
-            let set_deps = parse_set_deps(params)?;
-            let default_role = str_field(params, "role").unwrap_or("worker");
-            runtime::with_graph(session.as_deref(), |state: &mut GraphSlot| {
-                if state.graph.is_running() {
-                    return Err("调度正在运行，请等本波结束后再改图".to_string());
-                }
-                apply_update(
-                    &mut state.graph,
-                    added,
-                    &removed,
-                    set_deps,
-                    &reset,
-                    default_role,
-                    defaults,
-                )?;
-                state.graph.generation += 1;
-                let text = state.graph.render();
-                Ok(result(text, state.graph.to_value()))
-            })
-        }
-        other => Err(format!("未知 action: `{other}`（可用 set/update/show）")),
+    let raw = params.get("nodes").ok_or("action=set 需要 nodes 数组")?;
+    if raw.as_array().map(|a| a.is_empty()).unwrap_or(true) {
+        return Err("nodes 必须是非空数组".to_string());
     }
+    let specs: Vec<NodeSpec> =
+        serde_json::from_value(raw.clone()).map_err(|err| format!("nodes 解析失败: {err}"))?;
+    let default_role = str_field(params, "role").unwrap_or("worker");
+    runtime::with_graph(session.as_deref(), |state: &mut GraphSlot| {
+        if state.graph.is_running() {
+            return Err("调度正在运行，请等本波结束后再改图".to_string());
+        }
+        state.graph.set(specs, default_role, defaults)?;
+        let text = state.graph.render();
+        Ok(result(text, state.graph.to_value()))
+    })
+}
+
+/// `update`：局部增删节点、改依赖、重置状态。
+pub fn update(params: &Value) -> Result<String, String> {
+    let session = session_of(params);
+    let cwd = cwd_of(params);
+    let loaded = Loaded::load(cwd.as_deref());
+    let defaults = (
+        loaded.config.defaults.max_turns,
+        loaded.config.defaults.timeout_seconds,
+    );
+
+    let added: Vec<NodeSpec> = params
+        .get("addNodes")
+        .filter(|v| !v.is_null())
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(|err| format!("addNodes 解析失败: {err}"))?
+        .unwrap_or_default();
+    let removed = string_list(params, "removeIds")?;
+    let reset = string_list(params, "reset")?;
+    let set_deps = parse_set_deps(params)?;
+    let default_role = str_field(params, "role").unwrap_or("worker");
+    runtime::with_graph(session.as_deref(), |state: &mut GraphSlot| {
+        if state.graph.is_running() {
+            return Err("调度正在运行，请等本波结束后再改图".to_string());
+        }
+        apply_update(
+            &mut state.graph,
+            added,
+            &removed,
+            set_deps,
+            &reset,
+            default_role,
+            defaults,
+        )?;
+        state.graph.generation += 1;
+        let text = state.graph.render();
+        Ok(result(text, state.graph.to_value()))
+    })
 }
 
 fn parse_set_deps(params: &Value) -> Result<Vec<(String, Vec<String>)>, String> {

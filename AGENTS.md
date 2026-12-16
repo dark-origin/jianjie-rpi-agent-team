@@ -30,7 +30,7 @@ grep -oE '^### `[a-z_]+`' docs/TOOLS.md
 # 3. 两边条目数应相等
 ```
 
-工具数量当前为 **11**（含临时诊断工具 `agent_session_probe`）。
+工具数量当前为 **8**（含临时诊断工具 `agent_session_probe`）。
 
 **发现文档与代码不一致时，优先修代码或文档中的事实错误，不要留着「以后再说」。**
 
@@ -148,6 +148,6 @@ ls -t ~/.rpi/agent/extensions/jianjie_rpi_agent_team*.dll | tail -n +2 | xargs -
 | 文件 | 内容 |
 |---|---|
 | `README.md` | 安装、角色配置、工具概要 |
-| `docs/TOOLS.md` | 11 个工具的完整参数与场景 |
+| `docs/TOOLS.md` | 8 个工具的完整参数与场景 |
 | `docs/ARCHITECTURE.md` | 分层结构、依赖方向、数据流 |
 | `docs/TUI-INTERFACE.md` | `/agents`、`/mode`、进度板的输出格式 |

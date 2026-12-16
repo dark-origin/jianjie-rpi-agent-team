@@ -35,27 +35,50 @@
 use std::path::PathBuf;
 
 use crate::domain::graph::{Graph, Status};
-use crate::infra::paths;
 
-/// 图文件名。
-const GRAPH_FILE: &str = "graph.json";
+/// 图文件所在的项目内目录（相对 cwd）。
+const GRAPH_DIR: &str = ".rpi/agent-team/graphs";
 
-/// 图文件的完整路径；无法解析 home 时返回 `None`。
-pub fn graph_path() -> Option<PathBuf> {
-    paths::agent_home().map(|home| home.join(GRAPH_FILE))
+/// 按 cwd 与 sessionId 解析图文件路径。
+///
+/// # 命名
+///
+/// ```text
+/// <cwd>/.rpi/agent-team/graphs/<sessionId>.json
+/// ```
+///
+/// - **项目内**：图属于这个仓库的这次调度，不是用户的全局状态，因此跟着
+///   仓库走。换机器、换克隆，图都还在原处。
+/// - **以 sessionId 命名**：确保每个会话只读写自己的图，多个会话并行时
+///   互不覆盖。
+///
+/// `session` 为 `None` 或空串时退化为 `__default__.json`：某些回调拿不到
+/// 会话标识，此时至少保证文件位置确定，而不是写到一个随机名字里。
+pub fn graph_path(cwd: &std::path::Path, session: Option<&str>) -> PathBuf {
+    let name = match session.map(str::trim) {
+        None | Some("") => "__default__",
+        Some(id) => id,
+    };
+    // sessionId 理论上由宿主生成，但仍做一次消毒：只保留安全字符，
+    // 防止 `../` 之类的路径穿越。
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    cwd.join(GRAPH_DIR).join(format!("{safe}.json"))
 }
 
-/// 把图写入磁盘。
+/// 把图写入项目内对应会话的文件。
 ///
 /// 写失败只记日志，不返回错误——调用方是工具主流程，不该被持久化失败中断。
-pub fn save(graph: &Graph) {
-    let Some(path) = graph_path() else {
-        crate::infra::diag::log(
-            "graph.save.skip",
-            serde_json::json!({ "reason": "no-home" }),
-        );
-        return;
-    };
+pub fn save(cwd: &std::path::Path, session: Option<&str>, graph: &Graph) {
+    let path = graph_path(cwd, session);
     let Some(parent) = path.parent() else {
         return;
     };
@@ -86,17 +109,22 @@ pub fn save(graph: &Graph) {
     }
     crate::infra::diag::log(
         "graph.save",
-        serde_json::json!({ "path": path.display().to_string(), "nodes": graph.nodes.len() }),
+        serde_json::json!({
+            "path": path.display().to_string(),
+            "session": session,
+            "nodes": graph.nodes.len(),
+        }),
     );
 }
 
-/// 从磁盘读取图。
+/// 从项目内对应会话的文件读取图。
 ///
 /// - 文件不存在 → 返回 `None`（首次运行是正常情况，不算错误）
 /// - 文件损坏 → 记日志并返回 `None`，不阻塞调度
 /// - 成功 → `Running` 节点退回 `Pending`，其余状态原样保留
-pub fn load() -> Option<Graph> {
-    let path = graph_path()?;
+pub fn load(cwd: &std::path::Path, session: Option<&str>) -> Option<Graph> {
+    let path = graph_path(cwd, session);
+
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
@@ -138,11 +166,9 @@ pub fn load() -> Option<Graph> {
     Some(graph)
 }
 
-/// 删除磁盘上的图（用于显式清空）。
-pub fn clear() {
-    if let Some(path) = graph_path() {
-        let _ = std::fs::remove_file(path);
-    }
+/// 删除该会话在磁盘上的图（用于显式清空）。
+pub fn clear(cwd: &std::path::Path, session: Option<&str>) {
+    let _ = std::fs::remove_file(graph_path(cwd, session));
 }
 
 /// 把图写到指定路径（导出或迁移用）。
@@ -348,5 +374,47 @@ mod tests {
         let path = std::path::Path::new("target/example-graph.json");
         save_to(&graph, path).expect("写样例失败");
         println!("{}", serde_json::to_string_pretty(&graph).unwrap());
+    }
+
+    /// 路径必须落在项目内、按 sessionId 命名。
+    #[test]
+    fn graph_path_is_project_scoped_and_session_named() {
+        let cwd = std::path::Path::new("/proj");
+        let path = graph_path(cwd, Some("01a278d2-7cc0"));
+        assert!(
+            path.starts_with(cwd),
+            "应落在项目目录内：{}",
+            path.display()
+        );
+        assert!(path.to_string_lossy().contains("graphs"));
+        assert!(path.ends_with("01a278d2-7cc0.json"));
+    }
+
+    /// 无 sessionId 时退化为固定名字，不能是随机值。
+    #[test]
+    fn graph_path_falls_back_to_default_name() {
+        let cwd = std::path::Path::new("/proj");
+        for session in [None, Some(""), Some("   ")] {
+            let path = graph_path(cwd, session);
+            assert!(path.ends_with("__default__.json"), "{}", path.display());
+        }
+    }
+
+    /// sessionId 含路径穿越字符时会被消毒，不能逃出 graphs 目录。
+    #[test]
+    fn graph_path_sanitizes_unsafe_session_ids() {
+        let cwd = std::path::Path::new("/proj");
+        let path = graph_path(cwd, Some("../../etc/passwd"));
+        assert!(path.starts_with(cwd.join(".rpi/agent-team/graphs")));
+        assert!(!path.to_string_lossy().contains(".."), "{}", path.display());
+    }
+
+    /// 不同 session 必须落到不同文件，互不覆盖。
+    #[test]
+    fn different_sessions_get_different_files() {
+        let cwd = std::path::Path::new("/proj");
+        let a = graph_path(cwd, Some("session-a"));
+        let b = graph_path(cwd, Some("session-b"));
+        assert_ne!(a, b);
     }
 }

@@ -5,7 +5,6 @@
 
 pub mod config;
 pub mod graph;
-pub mod graph_export;
 pub mod graph_store;
 pub mod mode;
 pub mod proctree;

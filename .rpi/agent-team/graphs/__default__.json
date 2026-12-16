@@ -1,0 +1,13 @@
+{
+  "nodes": [
+    {
+      "id": "n1",
+      "task": "t",
+      "deps": [],
+      "role": "worker",
+      "max_turns": 8,
+      "timeout_seconds": 300,
+      "status": "pending"
+    }
+  ]
+}
