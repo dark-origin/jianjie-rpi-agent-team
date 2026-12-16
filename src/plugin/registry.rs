@@ -38,6 +38,27 @@ extern "C" fn execute_roles(
 ) -> StepHandle {
     dispatch::start("agent_roles", params, free_params)
 }
+extern "C" fn execute_graph_export(
+    _: StbStringRef,
+    params: StbString,
+    free_params: Option<rpi_plugin_sdk::FreeStringFn>,
+) -> StepHandle {
+    dispatch::start("agent_graph_export", params, free_params)
+}
+extern "C" fn execute_graph_load(
+    _: StbStringRef,
+    params: StbString,
+    free_params: Option<rpi_plugin_sdk::FreeStringFn>,
+) -> StepHandle {
+    dispatch::start("agent_graph_load", params, free_params)
+}
+extern "C" fn execute_graph_clear(
+    _: StbStringRef,
+    params: StbString,
+    free_params: Option<rpi_plugin_sdk::FreeStringFn>,
+) -> StepHandle {
+    dispatch::start("agent_graph_clear", params, free_params)
+}
 extern "C" fn execute_mode_switch(
     _: StbStringRef,
     params: StbString,
@@ -61,11 +82,14 @@ extern "C" fn execute_mode_submit(
 }
 
 /// 工具执行器，与 [`TOOL_NAMES`] 下标严格一一对应。
-const EXECUTORS: [rpi_plugin_sdk::ToolExecuteFn; 7] = [
+const EXECUTORS: [rpi_plugin_sdk::ToolExecuteFn; 10] = [
     execute_task,
     execute_plan,
     execute_dispatch,
     execute_roles,
+    execute_graph_export,
+    execute_graph_load,
+    execute_graph_clear,
     execute_mode_switch,
     execute_mode_current,
     execute_mode_submit,

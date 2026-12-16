@@ -120,22 +120,19 @@ pub fn load() -> Option<Graph> {
     };
 
     // 中断的运行态退回 pending：子进程必已死亡，保留 running 会让图卡死。
-    let mut revived = 0usize;
-    for node in &mut graph.nodes {
-        if node.status == Status::Running {
-            node.status = Status::Pending;
-            node.note = Some("上次进程中断，已退回待调度".to_string());
-            revived += 1;
-        }
-    }
-    graph.generation = 0;
+    let before = graph
+        .nodes
+        .iter()
+        .filter(|n| n.status == Status::Running)
+        .count();
+    revive_running(&mut graph);
 
     crate::infra::diag::log(
         "graph.load",
         serde_json::json!({
             "path": path.display().to_string(),
             "nodes": graph.nodes.len(),
-            "revivedFromRunning": revived,
+            "revivedFromRunning": before,
         }),
     );
     Some(graph)
@@ -148,7 +145,7 @@ pub fn clear() {
     }
 }
 
-/// 把图写到指定路径（供样例生成与诊断使用）。
+/// 把图写到指定路径（导出或迁移用）。
 pub fn save_to(graph: &Graph, path: &std::path::Path) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -156,6 +153,32 @@ pub fn save_to(graph: &Graph, path: &std::path::Path) -> std::io::Result<()> {
     let json = serde_json::to_string_pretty(graph)
         .map_err(|err| std::io::Error::other(format!("序列化失败: {err}")))?;
     std::fs::write(path, json)
+}
+
+/// 从指定路径读取图，并执行与 [`load`] 相同的 `Running` 回退。
+///
+/// 用于跨机器迁移或从版本控制里取回一张图。文件不存在或格式非法时
+/// 返回 `Err`，由调用方决定是否展示给用户——这里是显式操作，不该静默失败。
+pub fn load_from(path: &std::path::Path) -> Result<Graph, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| format!("读取失败（{}）：{err}", path.display()))?;
+    let mut graph: Graph = serde_json::from_str(&text)
+        .map_err(|err| format!("解析失败（{}）：{err}", path.display()))?;
+    revive_running(&mut graph);
+    Ok(graph)
+}
+
+/// 把 `Running` 退回 `Pending` 并标注原因；其余状态原样保留。
+///
+/// 抽成独立函数，供 [`load`] 与 [`load_from`] 共用，避免两处语义漂移。
+fn revive_running(graph: &mut Graph) {
+    for node in &mut graph.nodes {
+        if node.status == Status::Running {
+            node.status = Status::Pending;
+            node.note = Some("上次进程中断，已退回待调度".to_string());
+        }
+    }
+    graph.generation = 0;
 }
 
 #[cfg(test)]

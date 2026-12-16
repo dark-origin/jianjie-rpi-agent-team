@@ -21,6 +21,7 @@
 //! 本文件只做转发，不放实现——历史上它一度有 775 行、混了六类职责。
 
 pub mod dispatch;
+pub mod graph;
 pub mod params;
 pub mod plan;
 pub mod planning;
@@ -58,4 +59,19 @@ pub fn run_dispatch(params: &Value, slot: &Arc<Slot>) -> Result<String, String> 
 /// `agent_roles`：列出可用角色。
 pub fn run_roles(params: &Value) -> Result<String, String> {
     roles::run(params)
+}
+
+/// `agent_graph_export`：把任务图导出为 mermaid / dot / json。
+pub fn run_graph_export(params: &Value) -> Result<String, String> {
+    graph::export(params)
+}
+
+/// `agent_graph_load`：从文件加载任务图，替换当前图。
+pub fn run_graph_load(params: &Value) -> Result<String, String> {
+    graph::load(params)
+}
+
+/// `agent_graph_clear`：清空当前图与磁盘快照。
+pub fn run_graph_clear(params: &Value) -> Result<String, String> {
+    graph::clear(params)
 }

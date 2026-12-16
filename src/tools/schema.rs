@@ -105,6 +105,34 @@ pub fn tool_schema(name: &str) -> Value {
             "type": "object",
             "properties": {}
         }),
+        "agent_graph_export" => json!({
+            "type": "object",
+            "properties": {
+                "format": {
+                    "type": "string",
+                    "enum": ["mermaid", "dot", "json"],
+                    "description": "导出格式，缺省 mermaid。mermaid 可直接贴入 Markdown；dot 交给 Graphviz 渲染；json 与 graph.json 结构一致。"
+                },
+                "path": {
+                    "type": "string",
+                    "description": "写入路径。相对路径按项目根解析；不传则只返回内容不落盘。"
+                }
+            }
+        }),
+        "agent_graph_load" => json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "要加载的 JSON 文件路径，相对路径按项目根解析。加载会替换当前图；Running 节点退回 pending。"
+                }
+            },
+            "required": ["path"]
+        }),
+        "agent_graph_clear" => json!({
+            "type": "object",
+            "properties": {}
+        }),
         "agent_switch" => json!({
             "type": "object",
             "properties": {
@@ -140,7 +168,16 @@ pub fn tool_description(name: &str) -> &'static str {
             "Run one wave of the task graph: every pending node whose dependencies are all done starts now, up to maxParallel at once. Newly unblocked nodes wait for the next call, so results can reshape the graph. A node without a passing expectFile/verify is recorded failed even if the child exited 0. Concurrency is configurable via config.json (concurrency.maxParallel / hardLimit) and is hard-capped at 64; each agent is a full subprocess, so raising it costs real memory."
         }
         "agent_roles" => {
-            "List the roles discoverable on this machine with their prompt source, model binding, tool allowlist and budgets. Use it before delegating to confirm which role names exist."
+            "List the roles discoverable on this machine with their description, prompt source, model binding, tool allowlist and budgets. Use it before delegating to confirm which role names exist."
+        }
+        "agent_graph_export" => {
+            "Export the current task graph as mermaid, dot or json. Use it when the node table from agent_plan is hard to read: mermaid shows parallel vs serial structure at a glance and pastes directly into Markdown. Pass `path` to write a file; omit it to just return the text."
+        }
+        "agent_graph_load" => {
+            "Replace the current task graph with one read from a JSON file. Running nodes are reset to pending because their subprocesses are certainly dead. Rejects the load while a wave is running; use it to move a graph between machines or restore one from version control."
+        }
+        "agent_graph_clear" => {
+            "Clear the task graph from memory and remove its on-disk snapshot. Rejects the call while a wave is running. Prefer this over overwriting with an empty `agent_plan set`, which is not allowed."
         }
         "agent_switch" => {
             "Switch the primary agent's role in the current session. The role's prompt is injected into the system prompt, its tool allowlist replaces the active tool set, and its model binding is applied when the host supports it. State persists in the session branch; use action=exit to restore the previous state. This changes who answers in this conversation, unlike agent_task which spawns a separate child process."
