@@ -229,3 +229,9 @@ pub fn mode_command_fn() -> rpi_plugin_sdk::CommandHandlerFn {
 pub fn agents_command_fn() -> rpi_plugin_sdk::CommandHandlerFn {
     agents_command
 }
+
+/// 临时诊断：对比 sessionId 的两种来源。
+pub fn run_session_probe(params: &Value) -> Result<String, String> {
+    let host = super::dispatch::host().ok_or("宿主运行时不可用")?;
+    crate::tools::run_session_probe(params, &host)
+}

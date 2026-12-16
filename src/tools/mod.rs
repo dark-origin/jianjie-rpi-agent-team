@@ -27,6 +27,7 @@ pub mod plan;
 pub mod planning;
 pub mod roles;
 pub mod schema;
+pub mod session_probe;
 pub mod task;
 
 use std::sync::Arc;
@@ -74,4 +75,12 @@ pub fn run_graph_load(params: &Value) -> Result<String, String> {
 /// `agent_graph_clear`：清空当前图与磁盘快照。
 pub fn run_graph_clear(params: &Value) -> Result<String, String> {
     graph::clear(params)
+}
+
+/// 临时诊断：对比 sessionId 的两种来源。
+pub fn run_session_probe(
+    params: &Value,
+    host: &crate::infra::host::Host,
+) -> Result<String, String> {
+    session_probe::run(params, host)
 }

@@ -133,6 +133,10 @@ pub fn tool_schema(name: &str) -> Value {
             "type": "object",
             "properties": {}
         }),
+        "agent_session_probe" => json!({
+            "type": "object",
+            "properties": {}
+        }),
         "agent_switch" => json!({
             "type": "object",
             "properties": {
@@ -178,6 +182,9 @@ pub fn tool_description(name: &str) -> &'static str {
         }
         "agent_graph_clear" => {
             "Clear the task graph from memory and remove its on-disk snapshot. Rejects the call while a wave is running. Prefer this over overwriting with an empty `agent_plan set`, which is not allowed."
+        }
+        "agent_session_probe" => {
+            "Temporary diagnostic: compare the injected __rpi.sessionId with the one returned by GetExecutionContext, to find which source can be trusted for persisting the task graph under a stable id."
         }
         "agent_switch" => {
             "Switch the primary agent's role in the current session. The role's prompt is injected into the system prompt, its tool allowlist replaces the active tool set, and its model binding is applied when the host supports it. State persists in the session branch; use action=exit to restore the previous state. This changes who answers in this conversation, unlike agent_task which spawns a separate child process."

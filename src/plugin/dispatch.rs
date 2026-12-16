@@ -13,7 +13,7 @@ use crate::runtime::Slot;
 use crate::tools;
 
 /// 工具名，与 [`execute_all`] 顺序一一对应。
-pub const TOOL_NAMES: [&str; 10] = [
+pub const TOOL_NAMES: [&str; 11] = [
     "agent_task",
     "agent_plan",
     "agent_dispatch",
@@ -21,6 +21,7 @@ pub const TOOL_NAMES: [&str; 10] = [
     "agent_graph_export",
     "agent_graph_load",
     "agent_graph_clear",
+    "agent_session_probe",
     "mode_switch",
     "mode_current",
     "mode_submit",
@@ -124,6 +125,7 @@ fn dispatch(
         "agent_graph_export" => tools::run_graph_export(value),
         "agent_graph_load" => tools::run_graph_load(value),
         "agent_graph_clear" => tools::run_graph_clear(value),
+        "agent_session_probe" => super::commands::run_session_probe(value),
         "mode_switch" => super::commands::run_mode_switch(value),
         "mode_current" => super::commands::run_mode_current(value),
         "mode_submit" => super::commands::run_mode_submit(value, slot),

@@ -59,6 +59,13 @@ extern "C" fn execute_graph_clear(
 ) -> StepHandle {
     dispatch::start("agent_graph_clear", params, free_params)
 }
+extern "C" fn execute_session_probe(
+    _: StbStringRef,
+    params: StbString,
+    free_params: Option<rpi_plugin_sdk::FreeStringFn>,
+) -> StepHandle {
+    dispatch::start("agent_session_probe", params, free_params)
+}
 extern "C" fn execute_mode_switch(
     _: StbStringRef,
     params: StbString,
@@ -82,7 +89,7 @@ extern "C" fn execute_mode_submit(
 }
 
 /// 工具执行器，与 [`TOOL_NAMES`] 下标严格一一对应。
-const EXECUTORS: [rpi_plugin_sdk::ToolExecuteFn; 10] = [
+const EXECUTORS: [rpi_plugin_sdk::ToolExecuteFn; 11] = [
     execute_task,
     execute_plan,
     execute_dispatch,
@@ -90,6 +97,7 @@ const EXECUTORS: [rpi_plugin_sdk::ToolExecuteFn; 10] = [
     execute_graph_export,
     execute_graph_load,
     execute_graph_clear,
+    execute_session_probe,
     execute_mode_switch,
     execute_mode_current,
     execute_mode_submit,
