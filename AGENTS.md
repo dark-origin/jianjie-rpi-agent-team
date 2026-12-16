@@ -11,8 +11,8 @@
 | 代码位置 | 必须同步的文档 | 触发条件 |
 |---|---|---|
 | `src/plugin/dispatch.rs` 的 `TOOL_NAMES` | `docs/TOOLS.md` | 增删工具 |
-| `src/tools/schema.rs` | `docs/TOOLS.md` | 改参数名/类型/边界/描述 |
-| `src/tools/*.rs` 的行为与守卫 | `docs/TOOLS.md` | 改执行逻辑、新增保护 |
+| `src/tools/<tool>/schema.rs` | `docs/TOOLS.md` | 改参数名/类型/边界/描述 |
+| `src/tools/<tool>/run.rs` 的行为与守卫 | `docs/TOOLS.md` | 改执行逻辑、新增保护 |
 | 分层结构、模块职责 | `docs/ARCHITECTURE.md` | 移动模块、新增层 |
 | `/agents`、`/mode`、进度板输出 | `docs/TUI-INTERFACE.md` | 改输出格式 |
 | 新增/删除模式 | `docs/TOOLS.md` 第 5 节 | 改 `agent-team/modes/*.md` |
@@ -53,6 +53,24 @@ domain   ← 业务规则
   ↑
 infra    ← 路径、日志、ABI 胶水（零业务依赖）
 ```
+
+### 工具目录约定
+
+每个工具一个目录，内含 `run.rs`（实现）与 `schema.rs`（参数定义）。
+被 2 个以上工具使用的代码放 `src/tools/utils/`，单工具专用逻辑留在自己的模块里。
+
+```text
+src/tools/
+├─ mod.rs        注册清单 + 分发（薄，不含实现）
+├─ utils/        共享：params / result / role / stream
+├─ task/         agent_task
+├─ graph/        agent_graph（mod / edit / io / schema）
+├─ dispatch/     agent_dispatch
+├─ roles/        agent_roles
+└─ session_probe/ agent_session_probe（临时诊断）
+```
+
+**不要在 `tools/mod.rs` 里写实现**——它只做「按名字取 schema」与「按名字分发」。
 
 校验命令（输出应为空）：
 

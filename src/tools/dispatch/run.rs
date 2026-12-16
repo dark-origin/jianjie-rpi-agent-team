@@ -10,8 +10,10 @@ use crate::domain::spawn::{self, Launch};
 use crate::domain::verify::{self, Verdict};
 use crate::runtime::{self, GraphSlot, Slot};
 
-use super::params::{cwd_of, session_of, u64_field};
-use super::planning::{check_subagent_allowed, last_meaningful_line, plan_for, result, summarize};
+use crate::tools::utils::params::{cwd_of, session_of, u64_field};
+use crate::tools::utils::result::result;
+use crate::tools::utils::role::{check_subagent_allowed, plan_for};
+use crate::tools::utils::stream::{last_meaningful_line, summarize};
 
 /// `agent_dispatch`：推进一波。
 pub fn run(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {
@@ -264,7 +266,7 @@ mod tests {
                 ..Default::default()
             };
             assert!(
-                super::super::planning::check_subagent_allowed(&role, &loaded).is_err(),
+                crate::tools::utils::role::check_subagent_allowed(&role, &loaded).is_err(),
                 "预期校验失败"
             );
             // 校验失败后，图里不应有任何 running 标记。

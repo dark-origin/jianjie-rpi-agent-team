@@ -8,30 +8,42 @@
 
 ```text
 src/
-├─ lib.rs        入口：只做模块声明与 export_plugin!（21 行）
+├─ lib.rs        入口：只做模块声明与 export_plugin!
 ├─ plugin/       ABI 边界与注册装配
 │   ├─ dispatch.rs   宿主通道、工具分发、poll/cancel/destroy
 │   ├─ commands/     /mode、/agents 与模式工具转接
 │   ├─ hooks.rs      提示词注入、会话状态恢复
 │   └─ registry.rs   注册挂点（只表达「注册了什么」）
-├─ tools/        7 个工具的实现
-│   ├─ mod.rs        agent_task / agent_plan / agent_dispatch / agent_roles
-│   └─ schema.rs     工具 schema 与描述
-├─ runtime/      句柄、状态机、进度板
-│   ├─ mod.rs        Slot / HANDLES / SessionGraph
+├─ tools/        8 个工具：每个一目录，schema 就近
+│   ├─ mod.rs        注册清单 + 分发（薄）
+│   ├─ utils/        共享代码（被 2+ 工具使用）
+│   │   ├─ params.rs   参数读取（纯函数）
+│   │   ├─ result.rs   结果 JSON 构造
+│   │   ├─ role.rs     角色解析 + 白名单校验
+│   │   └─ stream.rs   子进程输出摘要
+│   ├─ task/         agent_task     （run.rs + schema.rs）
+│   ├─ graph/        agent_graph    （mod / edit / io / schema）
+│   ├─ dispatch/     agent_dispatch （run.rs + schema.rs）
+│   ├─ roles/        agent_roles    （run.rs + schema.rs）
+│   └─ session_probe/ agent_session_probe（临时诊断）
+├─ runtime/      句柄、状态机、进度板、任务图
+│   ├─ mod.rs        Slot / HANDLES / GRAPH / with_graph
 │   └─ progress.rs   Board 进度渲染
 ├─ catalog/      展示面渲染（模式 + 角色清单）
 ├─ domain/       业务规则
-│   ├─ mode/         config（定义加载）/ state（运行态）/ tools / constants
+│   ├─ mode/         config / state / tools / constants
 │   ├─ roles.rs      提示词文件解析与搜索
 │   ├─ config.rs     通用配置
 │   ├─ graph.rs      任务图 DAG
+│   ├─ graph_store.rs 图持久化（按 sessionId 落盘）
+│   ├─ subagent_prompt.rs 子 Agent 提示词追加层
 │   ├─ verify.rs     expectFile / verify 验收
 │   ├─ spawn.rs      子进程启动
 │   └─ proctree.rs   进程树终止
 └─ infra/        零业务依赖
     ├─ paths.rs      路径解析（agent home、搜索根）
     ├─ diag.rs       JSONL 日志
+    ├─ payload.rs    工具结果 JSON 构造
     ├─ abi.rs        ABI 参数解析（唯一 allow(unsafe)）
     ├─ host.rs       宿主 runtime_action 封装
     └─ frontmatter.rs YAML frontmatter 解析

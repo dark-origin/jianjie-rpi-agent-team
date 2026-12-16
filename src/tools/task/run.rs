@@ -9,9 +9,11 @@ use crate::domain::roles;
 use crate::domain::spawn::{self, Launch};
 use crate::runtime::Slot;
 
-use super::params::{cwd_of, str_field, u64_field};
-use super::planning::{check_subagent_allowed, last_meaningful_line, plan_for, result, summarize};
-use super::MAX_TASK_BYTES;
+use crate::tools::utils::params::{cwd_of, str_field, u64_field};
+use crate::tools::utils::result::result;
+use crate::tools::utils::role::{check_subagent_allowed, plan_for};
+use crate::tools::utils::stream::{last_meaningful_line, summarize};
+use crate::tools::MAX_TASK_BYTES;
 
 /// `agent_task`：按角色跑一次委派。
 pub fn run(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {

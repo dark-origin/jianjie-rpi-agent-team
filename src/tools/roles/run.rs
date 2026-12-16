@@ -5,8 +5,8 @@ use serde_json::{json, Value};
 use crate::domain::mode::config::{Loaded, RoleSpec};
 use crate::domain::roles;
 
-use super::params::cwd_of;
-use super::planning::result;
+use crate::tools::utils::params::cwd_of;
+use crate::tools::utils::result::result;
 
 /// 角色清单工具：列出可用角色及其配置来源。
 pub fn run(params: &Value) -> Result<String, String> {

@@ -49,8 +49,8 @@ pub fn session_of(params: &serde_json::Value) -> String {
 pub fn schema_for(name: &str) -> StableToolSchema {
     StableToolSchema {
         name: StbString::from_string(name.to_string()),
-        description: StbString::from_string(tools::schema::tool_description(name).to_string()),
-        parameters: StbString::from_string(tools::schema::tool_schema(name).to_string()),
+        description: StbString::from_string(tools::description(name).to_string()),
+        parameters: StbString::from_string(tools::schema(name).to_string()),
     }
 }
 

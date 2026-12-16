@@ -1,33 +1,37 @@
-//! 工具层：派发面的工具实现与 schema 声明。
+//! 工具层：8 个工具的实现与 schema。
 //!
-//! `agent_task` / `agent_plan` / `agent_dispatch` / `agent_roles` 属于派发面，
-//! 模式相关的三个工具由 `plugin::commands` 转接到 `domain::mode::tools`。
+//! # 结构
 //!
-//! 与 `rpi-orchestrator` 的差异集中在一点：节点的 `role` 会真正解析成
-//! 提示词文件 + 模型 + 工具白名单，而不只是记录。
+//! 每个工具一个目录，内含 `run.rs`（实现）与 `schema.rs`（参数定义）。
+//! 共享代码集中在 [`utils`]。
 //!
-//! # 子模块
+//! ```text
+//! tools/
+//! ├── mod.rs          本文件：注册清单 + 分发
+//! ├── utils/          共享代码（参数、结果、角色、输出摘要）
+//! ├── task/           agent_task
+//! ├── graph/          agent_graph（show/set/update/load/clear）
+//! ├── dispatch/       agent_dispatch
+//! ├── roles/          agent_roles
+//! └── session_probe/  agent_session_probe（临时诊断）
+//! ```
 //!
-//! | 模块 | 职责 |
-//! |---|---|
-//! | [`params`] | 参数读取（纯函数，无状态） |
-//! | [`planning`] | 角色计划解析、白名单校验、结果构造 |
-//! | [`task`] | `agent_task` 实现 |
-//! | [`plan`] | `agent_plan` 实现 |
-//! | [`dispatch`] | `agent_dispatch` 实现 |
-//! | [`roles`] | `agent_roles` 实现 |
-//! | [`schema`] | 对宿主声明的 JSON Schema |
+//! # 为什么 schema 就近
 //!
-//! 本文件只做转发，不放实现——历史上它一度有 775 行、混了六类职责。
+//! 早先所有工具的 schema 集中在 `schema.rs`，改一个工具要同时动两处、且容易
+//! 漏掉。现在参数定义与实现同目录，改工具时必然看到 schema。
+//!
+//! # 工具清单的来源
+//!
+//! [`crate::plugin::dispatch::TOOL_NAMES`] 是唯一权威清单。本文件按同序提供
+//! 每个工具的 `schema()` 与 `run()`，两边顺序必须一致。
 
 pub mod dispatch;
 pub mod graph;
-pub mod params;
-pub mod planning;
 pub mod roles;
-pub mod schema;
 pub mod session_probe;
 pub mod task;
+pub mod utils;
 
 use std::sync::Arc;
 
@@ -39,14 +43,38 @@ use crate::runtime::Slot;
 pub const MAX_TASK_BYTES: usize = 20_000;
 
 /// 从注入的 `__rpi` 上下文取会话 id（重导出，保持既有调用路径）。
-pub use params::{cwd_of, session_of};
+pub use utils::params::{cwd_of, session_of};
+
+/// 某个工具的参数 schema；未知工具返回空对象 schema。
+pub fn schema(name: &str) -> Value {
+    match name {
+        "agent_task" => task::schema::schema(),
+        "agent_graph" => graph::schema::schema(),
+        "agent_dispatch" => dispatch::schema::schema(),
+        "agent_roles" => roles::schema::schema(),
+        "agent_session_probe" => session_probe::schema::schema(),
+        _ => serde_json::json!({ "type": "object", "properties": {} }),
+    }
+}
+
+/// 某个工具的描述；未知工具返回兜底文案。
+pub fn description(name: &str) -> &'static str {
+    match name {
+        "agent_task" => task::schema::DESCRIPTION,
+        "agent_graph" => graph::schema::DESCRIPTION,
+        "agent_dispatch" => dispatch::schema::DESCRIPTION,
+        "agent_roles" => roles::schema::DESCRIPTION,
+        "agent_session_probe" => session_probe::schema::DESCRIPTION,
+        _ => "rpi agent team tool",
+    }
+}
 
 /// `agent_task`：按角色跑一次委派。
 pub fn run_task(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {
     task::run(params, slot)
 }
 
-/// `agent_graph`：查看、建图、改图、导出、加载、清空。
+/// `agent_graph`：查看、建图、改图、加载、清空。
 pub fn run_graph(params: &Value) -> Result<String, String> {
     graph::run(params)
 }
@@ -61,7 +89,7 @@ pub fn run_roles(params: &Value) -> Result<String, String> {
     roles::run(params)
 }
 
-/// 临时诊断：对比 sessionId 的两种来源。
+/// `agent_session_probe`：对比 sessionId 的两种来源。
 pub fn run_session_probe(
     params: &Value,
     host: &crate::infra::host::Host,

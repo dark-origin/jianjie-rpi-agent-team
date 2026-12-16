@@ -6,3 +6,4 @@ target/*
 local-secret.txt
 desktop-plugin/resources/native/windows-x86_64/jianjie_rpi_agent_team.dll
 .rpi/extensions/.dev/*
+.rpi/agent-team/graphs/ephemeral.json

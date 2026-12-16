@@ -6,8 +6,8 @@ use crate::domain::graph::{Graph, Node, NodeSpec, Status};
 use crate::domain::mode::config::Loaded;
 use crate::runtime::{self, GraphSlot};
 
-use crate::tools::params::{cwd_of, session_of, str_field, string_list};
-use crate::tools::planning::result;
+use crate::tools::utils::params::{cwd_of, session_of, str_field, string_list};
+use crate::tools::utils::result::result;
 
 /// `show`：输出节点表格。
 pub fn show(params: &Value) -> Result<String, String> {

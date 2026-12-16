@@ -5,7 +5,7 @@
 use serde_json::{json, Value};
 
 use crate::infra::host::Host;
-use crate::tools::params::session_of;
+use crate::tools::utils::params::session_of;
 
 /// 同时读取两个来源，输出对比结果。
 pub fn run(params: &Value, host: &Host) -> Result<String, String> {

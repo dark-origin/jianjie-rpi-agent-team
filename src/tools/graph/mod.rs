@@ -30,10 +30,11 @@
 
 pub mod edit;
 pub mod io;
+pub mod schema;
 
 use serde_json::Value;
 
-use super::params::str_field;
+use crate::tools::utils::params::str_field;
 
 /// 统一入口：按 `action` 分发。
 pub fn run(params: &Value) -> Result<String, String> {
