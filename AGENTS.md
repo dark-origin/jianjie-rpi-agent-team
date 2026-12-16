@@ -14,7 +14,7 @@
 | `src/tools/<tool>/schema.rs` | `docs/TOOLS.md` | 改参数名/类型/边界/描述 |
 | `src/tools/<tool>/run.rs` 的行为与守卫 | `docs/TOOLS.md` | 改执行逻辑、新增保护 |
 | 分层结构、模块职责 | `docs/ARCHITECTURE.md` | 移动模块、新增层 |
-| `/agents`、`/mode`、进度板输出 | `docs/TUI-INTERFACE.md` | 改输出格式 |
+| `/agents`、`/mode`、进度板、快捷键 | `docs/TUI-INTERFACE.md` | 改输出格式或键位行为 |
 | 新增/删除模式 | `docs/TOOLS.md` 第 5 节 | 改 `agent-team/modes/*.md` |
 | 版本号或安装方式 | `README.md` | 改 `Cargo.toml` 版本 |
 

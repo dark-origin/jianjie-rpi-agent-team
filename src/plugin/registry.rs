@@ -90,9 +90,40 @@ pub fn register(api: &PluginApi) -> i32 {
     crate::runtime::restore_graph_from_disk(None);
 
     if let Some(register_event) = api.register_event_handler {
-        for tag in [EventTag::SessionStart, EventTag::SessionTree] {
-            if register_event(tag, session_event_fn(), api.user_data) != 0 {
+        for tag in [
+            EventTag::SessionStart,
+            EventTag::SessionTree,
+            EventTag::Input,
+        ] {
+            let handler = if tag == EventTag::Input {
+                crate::plugin::shortcut::input_event_fn()
+            } else {
+                session_event_fn()
+            };
+            if register_event(tag, handler, api.user_data) != 0 {
                 return 1;
+            }
+        }
+    }
+
+    // 模式切换快捷键：只声明「这个键归我」，实际派发走 Input 事件。
+    //
+    // 注册失败不阻断加载——快捷键是锦上添花，缺了它工具仍可用。
+    if let Some(register_shortcut) = api.register_shortcut {
+        let shortcuts = crate::domain::config::Config::load(None).shortcuts;
+        for (key, desc) in [
+            (shortcuts.next_key(), "切换到下一个模式"),
+            (shortcuts.prev_key(), "切换到上一个模式"),
+        ] {
+            if let Some(key) = key {
+                let rc =
+                    register_shortcut(StbStringRef::from_str(key), StbStringRef::from_str(desc));
+                if rc != 0 {
+                    crate::infra::diag::log_error(
+                        "plugin.register",
+                        &format!("注册快捷键 `{key}` 失败（rc={rc}），模式切换快捷键不可用"),
+                    );
+                }
             }
         }
     }

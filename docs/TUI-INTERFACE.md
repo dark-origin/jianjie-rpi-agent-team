@@ -69,8 +69,65 @@ rpi 1.2.1 的 TUI **不渲染**工具结果里的 Markdown 表格语法，`| a |
 ```
 
 进入模式会同时改写三样东西：系统提示词追加段、活跃工具集、可选模型。
-状态写入会话分支的 custom entry（`customType = "agent-mode"`），
-靠 `SessionStart` / `SessionTree` 重放恢复。
+状态写进进程级全局槽（不是会话分支），重启后靠插件注册期恢复。
+
+## 3.1 快捷键切换模式
+
+在输入框按 **Tab** 切到下一个模式，**Shift+Tab** 切到上一个。
+
+```
+当前 build → 按 Tab → orchestrator → 按 Tab → plan → ... → test → 按 Tab → build
+```
+
+### 切换顺序
+
+以 `config.json` 的 `modes.default` 为首，其余按字母序：
+
+```text
+default = build  →  build → orchestrator → plan → research → test → build
+```
+
+`default` 指向不存在的模式时忽略它，只用字母序。
+
+### 未进入模式时
+
+| 按键 | 目标 |
+|---|---|
+| Tab | 序列首项（即 `modes.default`） |
+| Shift+Tab | 序列末项 |
+
+两个方向都能一步进入有效模式。
+
+### 自定义键位
+
+```json
+{ "shortcuts": { "nextMode": "ctrl+tab", "prevMode": "f4" } }
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `nextMode` | `tab` | 切到下一个模式 |
+| `prevMode` | `shift+tab` | 切到上一个模式 |
+
+设为 `null` 或空串即禁用该方向。
+
+### 边界行为
+
+| 情况 | 行为 |
+|---|---|
+| 只有一个模式 | 按键被消费但什么也不做，日志记 `skip / too-few-modes` |
+| 长按 | 只响应 `press`，忽略 `release` / `repeat`，不会连跳 |
+| 切换失败（配置损坏） | 保留原模式，日志记 `shortcut.mode` 错误 |
+| 输入框有文本 | 不影响文本内容 |
+
+### 实现说明
+
+`register_shortcut` 只声明「这个键归我」，实际派发走 `EventTag::Input` 事件——
+回调收到按键 JSON，扩展自己判断键位。与 `jianjie-rpi-state` 的 F2 是同一套机制。
+
+> **已知风险**：Tab 在 TUI 里通常用于补全。若宿主先消费该键，扩展收不到事件，
+> 表现为「按 Tab 没反应」。此时改用 `ctrl+tab` 或其他空闲键即可，
+> 不需要改代码——只改配置。
 
 ## 4. 工具进度
 

@@ -57,6 +57,45 @@ impl Default for ModeDefaults {
     }
 }
 
+/// 模式切换快捷键。
+///
+/// Tab 与 Shift+Tab 默认分别用于正向与反向循环；设为 `null` 或空串可禁用。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ShortcutConfig {
+    /// 正向切到下一个模式的键位（默认 `tab`）。
+    pub next_mode: Option<String>,
+    /// 反向切到上一个模式的键位（默认 `shift+tab`）。
+    pub prev_mode: Option<String>,
+}
+
+impl Default for ShortcutConfig {
+    fn default() -> Self {
+        Self {
+            next_mode: Some("tab".to_string()),
+            prev_mode: Some("shift+tab".to_string()),
+        }
+    }
+}
+
+impl ShortcutConfig {
+    /// 正向键位；空串或纯空白视为禁用。
+    pub fn next_key(&self) -> Option<&str> {
+        self.next_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// 反向键位；空串或纯空白视为禁用。
+    pub fn prev_key(&self) -> Option<&str> {
+        self.prev_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RoleDefaults {
@@ -126,6 +165,7 @@ pub struct Config {
     pub modes: ModeDefaults,
     pub roles: RoleDefaults,
     pub concurrency: Concurrency,
+    pub shortcuts: ShortcutConfig,
 }
 
 impl Config {

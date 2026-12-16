@@ -106,7 +106,8 @@ $RPI_CODING_AGENT_DIR/agent-team/<preset>/<role>.md
   "defaults": { "maxTurns": 8, "timeoutSeconds": 300, "injectAs": "append" },
   "modes":   { "default": "build", "allowUnknownSubagents": true },
   "roles":   { "allowUnknown": false },
-  "concurrency": { "maxParallel": 4, "hardLimit": 32, "groupLimit": 3 }
+  "concurrency": { "maxParallel": 4, "hardLimit": 32, "groupLimit": 3 },
+  "shortcuts": { "nextMode": "tab", "prevMode": "shift+tab" }
 }
 ```
 
@@ -117,6 +118,8 @@ $RPI_CODING_AGENT_DIR/agent-team/<preset>/<role>.md
 - `concurrency.maxParallel`：未显式传 `maxParallel` 时的默认并发数，默认 4。
 - `concurrency.hardLimit`：并发硬上限，默认 32，**绝对上限 64**。
 - `concurrency.groupLimit`：进度板每组最多展示行数，默认 3，夹到 1–20。
+- `shortcuts.nextMode`：切到下一个模式的键位，默认 `tab`。
+- `shortcuts.prevMode`：切到上一个模式的键位，默认 `shift+tab`。设为 `null` 或空串可禁用该方向。
 
 ### 模式配置
 

@@ -7,5 +7,6 @@ pub mod commands;
 pub mod dispatch;
 pub mod hooks;
 pub mod registry;
+pub mod shortcut;
 
 pub use registry::register;
