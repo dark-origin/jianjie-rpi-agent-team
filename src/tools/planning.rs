@@ -35,12 +35,18 @@ pub(crate) fn plan_for(role: &str, loaded: &Loaded, cwd: Option<&Path>) -> Plan 
         s.timeout_seconds
     });
 
-    let prompt = match spec {
-        Some(role_spec) if !role_spec.body.trim().is_empty() => {
-            Some(role_spec.body.trim().to_string())
-        }
-        _ => roles::resolve(role, None, cwd).combined(),
+    // 提示词分两段拼：角色正文 + 统一追加层。
+    //
+    // 追加层（子 Agent 身份、不可交互、信息不足先自查）对所有角色一致，
+    // 因此不放在角色文件里手写——8 个文件各写一遍必然措辞漂移。
+    let body = match spec {
+        Some(role_spec) if !role_spec.body.trim().is_empty() => role_spec.body.clone(),
+        _ => roles::resolve(role, None, cwd)
+            .combined()
+            .unwrap_or_default(),
     };
+    let tags: &[String] = spec.map(|s| s.tags.as_slice()).unwrap_or(&[]);
+    let prompt = crate::domain::subagent_prompt::append_to(&body, tags);
 
     Plan {
         prompt,

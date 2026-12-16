@@ -38,7 +38,7 @@ pub fn run(params: &Value) -> Result<String, String> {
     }
 
     let mut text = String::from(
-        "| 角色 | 提示词 | 模型 | 工具 | maxTurns | timeout |\n|---|---|---|---|---|---|\n",
+        "| 角色 | 说明 | 提示词 | 模型 | 工具 | maxTurns | timeout |\n|---|---|---|---|---|---|---|\n",
     );
     let mut details = Vec::new();
     let defaults = &loaded.config.defaults;
@@ -62,12 +62,19 @@ pub fn run(params: &Value) -> Result<String, String> {
         let max_turns = spec.map_or(defaults.max_turns, |s| s.max_turns);
         let timeout_seconds = spec.map_or(defaults.timeout_seconds, |s| s.timeout_seconds);
 
+        // 描述可能含管道符，不转义会直接破坏表格结构。
+        let desc = spec
+            .and_then(|s| s.description.clone())
+            .unwrap_or_else(|| "-".to_string())
+            .replace('|', "\\|");
+
         text.push_str(&format!(
-            "| {name} | {} | {model_label} | {tools_label} | {max_turns} | {timeout_seconds}s |\n",
+            "| {name} | {desc} | {} | {model_label} | {tools_label} | {max_turns} | {timeout_seconds}s |\n",
             if prompt_found { "已加载" } else { "缺失" }
         ));
         details.push(json!({
             "role": name,
+            "description": spec.and_then(|s| s.description.clone()),
             "promptFound": prompt_found,
             "provider": provider,
             "model": model,

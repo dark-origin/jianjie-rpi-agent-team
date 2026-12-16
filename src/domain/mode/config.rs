@@ -108,6 +108,11 @@ pub struct RoleMeta {
     pub timeout_seconds: Option<u64>,
     pub provider: Option<String>,
     pub model: Option<String>,
+    /// 自由标签：命中 `domain::subagent_prompt` 的条件追加规则。
+    ///
+    /// 允许写任意值而不报错——将来新增规则时不必回头改所有角色文件。
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// 工具白名单：允许写成 `"read,bash"` 或 `[read, bash]`。
@@ -149,6 +154,8 @@ pub struct RoleSpec {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub body: String,
+    /// 角色标签，用于条件性提示词追加（见 `domain::subagent_prompt`）。
+    pub tags: Vec<String>,
     pub source: PathBuf,
 }
 
@@ -370,6 +377,7 @@ fn parse_role(name: &str, path: &Path, text: &str, config: &Config) -> Result<Ro
         provider,
         model,
         body: parsed.body,
+        tags: meta.tags,
         source: path.to_path_buf(),
     })
 }

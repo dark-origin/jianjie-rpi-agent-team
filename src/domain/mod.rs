@@ -10,4 +10,5 @@ pub mod mode;
 pub mod proctree;
 pub mod roles;
 pub mod spawn;
+pub mod subagent_prompt;
 pub mod verify;
