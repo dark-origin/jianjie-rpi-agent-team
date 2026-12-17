@@ -108,7 +108,7 @@ rpi 1.2.1 的 TUI **不渲染**工具结果里的 Markdown 表格语法，`| a |
 以 `config.json` 的 `modes.default` 为首，其余按字母序：
 
 ```text
-default = build  →  build → plan → research → team → test → build
+default = build  →  build → plan → research → team → test → wbs → build
 ```
 
 `default` 指向不存在的模式时忽略它，只用字母序。

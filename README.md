@@ -41,8 +41,8 @@ rpi dev
 ```text
 .rpi/agent-team/
 ├─ config.json
-├─ modes/   build plan research team test
-└─ roles/   coder designer explorer fixer oracle poc reviewer wbs worker writer
+├─ modes/   build plan research team test wbs
+└─ roles/   coder designer explorer fixer oracle poc reviewer worker writer
 ```
 
 搜索优先级：**项目内 `.rpi/agent-team/` 高于 `~/.rpi/agent/agent-team/`**。
@@ -71,15 +71,16 @@ rpi dev
 | 模式 | 用途 |
 |---|---|
 | `plan` | 把需求转成业务规格，写入 `.spec/` |
-| `team` | 调 `wbs` 拆解 → 用户批准 → 建图并行派发子 Agent |
+| `wbs` | 读规格，先查 `agent_roles`，产出带子代理指派的 WBS 表格；不派发 |
+| `team` | 按 `oh-my-opencode-slim` 原版 orchestrator 提示词调度子 Agent，不写代码 |
 | `build` | 独立执行单点任务（小改、轻量规划/拆解、调查实践），不派发 |
 | `research` | 只读调查与问答，不产出方案 |
+| `test` | 全工具全角色，扩展自测专用 |
 
 ### 内置角色
 
 | 角色 | 用途 |
 |---|---|
-| `wbs` | 把规格拆成可执行的 WBS 表格（阶段/任务/验收/指派/依赖），交回 team 审批 |
 | `poc` | 在 `.rpi/poc/<技术点>/` 做最小可运行验证，不碰主代码库 |
 | `coder` / `fixer` / `worker` | 实现与机械式修改 |
 | `explorer` | 只读调查，返回 `path:line` |
@@ -93,8 +94,14 @@ rpi dev
 ```text
 /mode plan            产出 .spec/<时间戳>-<标题>.md
       ↓  切换模式
-/mode team            读规格 → 调 wbs 拆解 → ask_user 批准 → agent_graph + agent_dispatch 并行
+/mode wbs            读规格 → agent_roles 查角色 → 产出带指派与依赖的 WBS 表格
+      ↓  切换模式
+/mode team           按 WBS 建图 → agent_graph + agent_dispatch 并行派发
 ```
+
+`wbs` 是**模式**不是子代理：它不派发任何子 Agent，只负责产出表格。
+拆分它出来是为了让「拆解」与「执行」各自上下文干净：拆解不背执行日志，
+执行不用重读需求规格。
 
 并行前提：节点之间不能有 `deps`，同一波内互不依赖的节点才会真正同时执行。
 并发上限见 `config.json` 的 `concurrency` 段。

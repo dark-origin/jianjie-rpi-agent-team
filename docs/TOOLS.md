@@ -228,8 +228,9 @@ graph TD
 | `build` | 6 | 继承当前 | 独立执行单点任务（小改、轻量规划/拆解、调查实践），不派发 |
 | `plan` | 5 | `opendesign/kimi-k2.7-code` | 只读探索，产出业务规格到 `.spec/` |
 | `research` | 5 | `magpie/group/fastest-first` | 只读调查与问答 |
-| `team` | 7 | `opendesign/kimi-k2.7-code` | 调 `wbs` 拆解 → `ask_user` 审批 → 建图并行派发 |
+| `team` | 7 | `opendesign/kimi-k2.7-code` | 按 `oh-my-opencode-slim` 原版 orchestrator 提示词调度子 Agent |
 | `test` | 65 | 继承当前 | 全工具全角色，扩展自测专用 |
+| `wbs` | 4 | 继承当前 | 读规格 → `agent_roles` 查角色 → 产出带指派的 WBS 表格；不派发 |
 
 ---
 

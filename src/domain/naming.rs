@@ -149,7 +149,7 @@ mod tests {
         assert!(!files.is_empty(), "没找到 src/ 下的源文件");
         for role in [
             "coder", "designer", "explorer", "fixer", "oracle", "reviewer", "worker", "writer",
-            "wbs", "poc",
+            "poc",
         ] {
             let hits = literal_in_production_source(&files, &format!("\"{role}\""));
             assert!(
@@ -165,7 +165,7 @@ mod tests {
     fn no_mode_names_in_production_code() {
         let files = src_files();
         assert!(!files.is_empty(), "没找到 src/ 下的源文件");
-        for mode in ["build", "plan", "research", "team", "test"] {
+        for mode in ["build", "plan", "research", "team", "test", "wbs"] {
             let hits = literal_in_production_source(&files, &format!("\"{mode}\""));
             assert!(
                 hits.is_empty(),
