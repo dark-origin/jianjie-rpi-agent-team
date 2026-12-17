@@ -34,6 +34,23 @@ cd D:\Project\rpi-extension\jianjie-rpi-agent-team
 rpi dev
 ```
 
+### 内置配置随仓库分发
+
+仓库内的 `.rpi/agent-team/` 已经带上了一套可直接用的模式、角色与 `config.json`：
+
+```text
+.rpi/agent-team/
+├─ config.json
+├─ modes/   build plan research team test
+└─ roles/   coder designer explorer fixer oracle poc reviewer wbs worker writer
+```
+
+搜索优先级：**项目内 `.rpi/agent-team/` 高于 `~/.rpi/agent/agent-team/`**。
+所以克隆仓库后无需再手工建 配置，开箱即有全套模式与角色。
+
+代价：项目内存在同名文件时，它会**遮蔽**你用户目录里的那份。
+想保留全局自定义时，把同名文件从项目 `.rpi/agent-team/` 里删掉即可。
+
 ## 模式与角色的区别
 
 两者都承载提示词，但运行位置和能力边界不同，选错会导致功能不可用：

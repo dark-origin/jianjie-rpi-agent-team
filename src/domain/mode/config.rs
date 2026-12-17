@@ -182,8 +182,13 @@ impl Loaded {
             ..Default::default()
         };
 
-        // 模式：后搜索的根优先级更高（项目级覆盖全局级）。
-        for dir in Config::subdir(cwd, "modes") {
+        // 项目级优先。`search_roots` 按「项目 → 全局」排列，而 `insert` 是后写
+        // 覆盖前写，因此这里反向遍历：先装全局，再用项目覆盖。
+        //
+        // 早先直接正序遍历，结果是全局覆盖项目，与 `Config::load`（首个命中即
+        // 返回，项目优先）以及 `roles::read_first`（同理）相反：同名文件到底
+        // 谁生效取决于代码路径，而不是目录约定。
+        for dir in Config::subdir(cwd, "modes").into_iter().rev() {
             let mut errors = Vec::new();
             let mut each =
                 |name: &str, path: &Path, text: &str| match parse_mode(name, path, text, &config) {
@@ -197,7 +202,7 @@ impl Loaded {
             loaded.errors.extend(errors);
         }
 
-        for dir in Config::subdir(cwd, "roles") {
+        for dir in Config::subdir(cwd, "roles").into_iter().rev() {
             let mut errors = Vec::new();
             let mut each =
                 |name: &str, path: &Path, text: &str| match parse_role(name, path, text, &config) {
@@ -522,6 +527,55 @@ mod tests {
     ///
     /// 只校验「解析结果自洽」，不点名任何具体模式：模式名完全由
     /// `modes/*.md` 的文件名决定，用户改名不应让这个测试失效。
+    /// 项目内同名模式必须覆盖用户目录里的那份。
+    ///
+    /// 早先 `Loaded::load` 按「项目 → 全局」顺序 insert，后写的全局反而覆盖
+    /// 了项目，与 `Config::load`（首个命中即返回）和 `roles::read_first`
+    /// （同理）相反。同名文件到底谁生效取决于代码路径，而不是目录约定。
+    #[test]
+    fn project_modes_take_precedence_over_home() {
+        let Some(home) = crate::infra::paths::agent_home() else {
+            return;
+        };
+        let home_modes = home.join("agent-team").join("modes");
+        if !home_modes.is_dir() {
+            return;
+        }
+        // 取一个用户目录里真实存在的模式名，保证两处同名可对比。
+        let Some(name) = fs::read_dir(&home_modes).ok().and_then(|entries| {
+            entries.flatten().find_map(|entry| {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                    return None;
+                }
+                path.file_stem().and_then(|s| s.to_str()).map(str::to_owned)
+            })
+        }) else {
+            return;
+        };
+
+        // 临时项目根下放同名模式，label 用可识别的值。
+        let tmp = std::env::temp_dir().join(format!("agent-team-prio-{}", std::process::id()));
+        let dir = tmp.join(".rpi").join("agent-team").join("modes");
+        if fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let body =
+            "---\nlabel: 项目优先探针\ndescription: d\ntools: [read, mode_submit]\n---\n正文\n";
+        let _ = fs::write(dir.join(format!("{name}.md")), body);
+
+        let loaded = Loaded::load(Some(&tmp));
+        if let Some(spec) = loaded.modes.get(&name) {
+            assert_eq!(
+                spec.label, "项目优先探针",
+                "项目内同名模式 `{name}` 应覆盖用户目录，实际用了 {}",
+                spec.label
+            );
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     fn user_modes_parse_without_errors() {
         let Some(home) = crate::infra::paths::agent_home() else {

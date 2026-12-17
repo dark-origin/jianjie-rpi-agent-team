@@ -71,6 +71,20 @@ infra    ← 路径、日志、ABI 胶水（零业务依赖）
 
 写新代码时若需要「默认角色」「默认模式」这类概念，从 `config.json` 读，不要写死具体名字。
 
+### 配置搜索优先级
+
+**项目内 `.rpi/agent-team/` 高于 `~/.rpi/agent/agent-team/`**，同名文件项目优先。
+
+三条加载路径必须一致（历史上曾不一致，导致同名文件谁生效取决于走哪条代码路径）：
+
+| 路径 | 实现 | 语义 |
+|---|---|---|
+| `config.json` | `Config::load` | 首个命中即返回 |
+| 模式 / 角色合并 | `Loaded::load` | **反向遍历**后 `insert`，项目覆盖全局 |
+| 单角色提示词 | `roles::read_first` | 首个命中即停止 |
+
+改 `search_roots` 的顺序时要同步检查这三处。回归测试：`project_modes_take_precedence_over_home`。
+
 ### 工具目录约定
 
 每个工具一个目录，内含 `run.rs`（实现）与 `schema.rs`（参数定义）。

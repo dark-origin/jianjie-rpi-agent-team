@@ -1,0 +1,18 @@
+{
+  "defaults": {
+    "maxTurns": 8,
+    "timeoutSeconds": 300,
+    "injectAs": "append"
+  },
+  "modes": {
+    "default": "build",
+    "allowUnknownSubagents": false
+  },
+  "roles": {
+    "allowUnknown": false
+  },
+  "shortcuts": {
+    "nextMode": "tab",
+    "prevMode": "shift+tab"
+  }
+}
