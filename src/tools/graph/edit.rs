@@ -4,6 +4,7 @@ use serde_json::Value;
 
 use crate::domain::graph::{Graph, Node, NodeSpec, Status};
 use crate::domain::mode::config::Loaded;
+use crate::domain::roles;
 use crate::runtime::{self, GraphSlot};
 
 use crate::tools::utils::params::{cwd_of, session_of, str_field, string_list};
@@ -34,12 +35,15 @@ pub fn set(params: &Value) -> Result<String, String> {
     }
     let specs: Vec<NodeSpec> =
         serde_json::from_value(raw.clone()).map_err(|err| format!("nodes 解析失败: {err}"))?;
-    let default_role = str_field(params, "role").unwrap_or("worker");
+    let default_role = match str_field(params, "role") {
+        Some(name) => name.to_string(),
+        None => roles::resolve_default_role(&loaded.config.roles, cwd.as_deref())?,
+    };
     runtime::with_graph(session.as_deref(), |state: &mut GraphSlot| {
         if state.graph.is_running() {
             return Err("调度正在运行，请等本波结束后再改图".to_string());
         }
-        state.graph.set(specs, default_role, defaults)?;
+        state.graph.set(specs, &default_role, defaults)?;
         let text = state.graph.render();
         Ok(result(text, state.graph.to_value()))
     })
@@ -65,7 +69,10 @@ pub fn update(params: &Value) -> Result<String, String> {
     let removed = string_list(params, "removeIds")?;
     let reset = string_list(params, "reset")?;
     let set_deps = parse_set_deps(params)?;
-    let default_role = str_field(params, "role").unwrap_or("worker");
+    let default_role = match str_field(params, "role") {
+        Some(name) => name.to_string(),
+        None => roles::resolve_default_role(&loaded.config.roles, cwd.as_deref())?,
+    };
     runtime::with_graph(session.as_deref(), |state: &mut GraphSlot| {
         if state.graph.is_running() {
             return Err("调度正在运行，请等本波结束后再改图".to_string());
@@ -76,7 +83,7 @@ pub fn update(params: &Value) -> Result<String, String> {
             &removed,
             set_deps,
             &reset,
-            default_role,
+            &default_role,
             defaults,
         )?;
         state.graph.generation += 1;

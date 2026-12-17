@@ -7,9 +7,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// 节点状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
+    /// 待调度；也是从文件加载时的默认值。
+    #[default]
     Pending,
     Running,
     Done,
@@ -38,10 +40,17 @@ impl Status {
 pub struct Node {
     pub id: String,
     pub task: String,
+    /// 依赖节点；缺省为空，与 [`NodeSpec`] 的宽容度保持一致。
+    #[serde(default)]
     pub deps: Vec<String>,
     /// 角色名；决定提示词、模型与工具白名单。
+    ///
+    /// 从文件加载时允许缺省，由加载方用配置默认值填入。
+    #[serde(default)]
     pub role: String,
+    #[serde(default)]
     pub max_turns: u64,
+    #[serde(default)]
     pub timeout_seconds: u64,
     /// 验收：必须存在的路径。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -49,6 +58,8 @@ pub struct Node {
     /// 验收：必须通过的 shell 命令。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verify: Option<String>,
+    /// 节点状态；缺省为 `pending`，使 `load` 可以接受只写 id/task 的简写。
+    #[serde(default)]
     pub status: Status,
     /// 失败原因或结果摘要。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -324,7 +335,7 @@ impl Graph {
     /// 渲染成给模型看的紧凑表格。
     pub fn render(&self) -> String {
         if self.nodes.is_empty() {
-            return "任务图为空。用 agent_plan action=set 建立节点。".to_string();
+            return "任务图为空。用 agent_graph action=set 建立节点。".to_string();
         }
         let mut out = String::from("| id | role | status | deps |\n|---|---|---|---|\n");
         for node in &self.nodes {

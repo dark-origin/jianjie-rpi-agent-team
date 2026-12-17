@@ -46,24 +46,37 @@ rpi dev
 | 状态持久化 | 会话分支 | 无 |
 | 适合 | 需要多轮、需要调度、需要记忆上下文 | 单次自包含任务 |
 
-**判断依据**：如果这个角色需要调用 `agent_task` / `agent_plan` / `agent_dispatch`，它必须是**模式**，不能是角色。
-子进程启动时固定带 `--exclude-tools agent_task,agent_plan,agent_dispatch`，写进角色文件也调不到。
+**判断依据**：如果这个角色需要调用 `agent_task` / `agent_graph` / `agent_dispatch`，它必须是**模式**，不能是角色。
+子进程启动时固定带 `--exclude-tools agent_task,agent_graph,agent_dispatch`，写进角色文件也调不到。
 
 ### 内置模式
 
 | 模式 | 用途 |
 |---|---|
 | `plan` | 把需求转成业务规格，写入 `.spec/` |
-| `orchestrator` | 读规格拆 WBS，用户批准后建图并行派发子 Agent |
-| `build` | 亲自执行小而清晰的任务，不派发 |
+| `team` | 调 `wbs` 拆解 → 用户批准 → 建图并行派发子 Agent |
+| `build` | 独立执行单点任务（小改、轻量规划/拆解、调查实践），不派发 |
 | `research` | 只读调查与问答，不产出方案 |
+
+### 内置角色
+
+| 角色 | 用途 |
+|---|---|
+| `wbs` | 把规格拆成可执行的 WBS 表格（阶段/任务/验收/指派/依赖），交回 team 审批 |
+| `poc` | 在 `.rpi/poc/<技术点>/` 做最小可运行验证，不碰主代码库 |
+| `coder` / `fixer` / `worker` | 实现与机械式修改 |
+| `explorer` | 只读调查，返回 `path:line` |
+| `oracle` | 架构权衡与根因分析 |
+| `reviewer` | 验收闸门，先给 PASS/FAIL |
+| `designer` | 前端 UI/UX 设计与评审 |
+| `writer` | 文档产出 |
 
 典型链路：
 
 ```text
 /mode plan            产出 .spec/<时间戳>-<标题>.md
       ↓  切换模式
-/mode orchestrator    读规格 → 拆 WBS → ask_user 批准 → agent_plan + agent_dispatch 并行
+/mode team            读规格 → 调 wbs 拆解 → ask_user 批准 → agent_graph + agent_dispatch 并行
 ```
 
 并行前提：节点之间不能有 `deps`，同一波内互不依赖的节点才会真正同时执行。
@@ -105,7 +118,7 @@ $RPI_CODING_AGENT_DIR/agent-team/<preset>/<role>.md
 {
   "defaults": { "maxTurns": 8, "timeoutSeconds": 300, "injectAs": "append" },
   "modes":   { "default": "build", "allowUnknownSubagents": true },
-  "roles":   { "allowUnknown": false },
+  "roles":   { "allowUnknown": false, "default": null },
   "concurrency": { "maxParallel": 4, "hardLimit": 32, "groupLimit": 3 },
   "shortcuts": { "nextMode": "tab", "prevMode": "shift+tab" }
 }
@@ -115,6 +128,7 @@ $RPI_CODING_AGENT_DIR/agent-team/<preset>/<role>.md
 - `modes.default`：`/mode exit` 后回到的模式名；缺省表示回到原生主 Agent。
 - `modes.allowUnknownSubagents`：未进入任何模式时是否允许派发子 Agent。
 - `roles.allowUnknown`：是否允许派发未在 `roles/` 中声明的角色名。
+- `roles.default`：未指定 `role` 时使用的默认角色名。缺省（`null`）时按搜索根下**首个**可用角色（字母序）解析；一个都没有则报错。**不写死任何角色名。**
 - `concurrency.maxParallel`：未显式传 `maxParallel` 时的默认并发数，默认 4。
 - `concurrency.hardLimit`：并发硬上限，默认 32，**绝对上限 64**。
 - `concurrency.groupLimit`：进度板每组最多展示行数，默认 3，夹到 1–20。
@@ -177,9 +191,9 @@ model: { provider: opendesign, model: deepseek-v4.1-flash }
 { "role": "reviewer", "task": "评审 src/lib.rs 的错误处理，输出 PASS/FAIL 与 path:line 证据", "maxTurns": 6 }
 ```
 
-`role` 缺省为 `worker`；`maxTurns` / `timeoutSeconds` 可覆盖角色配置。
+`role` 缺省时按「默认角色解析」规则确定；`maxTurns` / `timeoutSeconds` 可覆盖角色配置。
 
-### `agent_plan`
+### `agent_graph`
 
 编辑会话级任务图。
 
@@ -238,7 +252,7 @@ model: { provider: opendesign, model: deepseek-v4.1-flash }
 
 ## 边界
 
-- 子进程用 `--exclude-tools agent_task,agent_plan,agent_dispatch` 启动，**不能递归编排**。
+- 子进程用 `--exclude-tools agent_task,agent_graph,agent_dispatch` 启动，**不能递归编排**。
 - 子进程 `--no-session`，不在父会话目录留下会话文件。
 - 输出超 40 KB 截断后再回填。
 - 取消经 `AtomicBool` 贯通：中止时 kill 子进程，未开始的节点退回 `pending`。

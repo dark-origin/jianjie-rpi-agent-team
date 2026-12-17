@@ -17,7 +17,7 @@
 | **派发** | `agent_dispatch` | 并行执行一波；按完成顺序收集结果 | `maxParallel`（1–64） | 已进模式 + 有就绪节点 | ❌ 每波改变状态 |
 | **派发** | `agent_roles` | 派发前确认角色名；查模型与工具白名单 | 无 | 无 | ✅ |
 | **图** | `agent_graph` | 查看 / 建图 / 改图 / 加载 / 清空 | `action`（5 种）<br>`nodes`/`addNodes`/`setDeps`/`reset`<br>`path` | 改图类 action 需无波次运行 | ❌ 按 action |
-| **模式** | `mode_switch` | 在 build/plan/orchestrator/research/test 间切换 | `action`（list/enter/exit）<br>`mode` | 无 | ✅ |
+| **模式** | `mode_switch` | 在 build/plan/research/team/test 间切换 | `action`（list/enter/exit）<br>`mode` | 无 | ✅ |
 | **模式** | `mode_current` | 确认当前模式；排查「为什么派发被拒」 | 无 | 无 | ✅ |
 | **模式** | `mode_submit` | plan 模式提交方案后退出 | 由模式的 `submit.param` 决定 | 已进入模式 | ❌ 退出后状态变化 |
 | **诊断** | `agent_session_probe` | 确认哪种来源能拿到真实会话 UUID | 无 | 无 | ✅ |
@@ -76,7 +76,7 @@ graph LR
 | 参数 | 必填 | 类型 | 边界 | 说明 |
 |---|---|---|---|---|
 | `task` | ✅ | string | ≤ 20 000 字节 | 任务正文，子 Agent 的全部输入 |
-| `role` | | string | 字母/数字/`-`/`_`，≤64 字符 | 缺省 `worker` |
+| `role` | | string | 字母/数字/`-`/`_`，≤64 字符 | 缺省见下方「默认角色解析」 |
 | `maxTurns` | | integer | 1–32 | 覆盖角色配置 |
 | `timeoutSeconds` | | integer | 10–1800 | 覆盖角色配置 |
 
@@ -84,20 +84,30 @@ graph LR
 
 **约束**：
 - 子进程用 `--no-session -p` 启动，看不到父会话，`task` 必须自包含
-- 禁用 `agent_task` / `agent_plan` / `agent_dispatch`（递归守卫）
-  > 注意：守卫列表里用的是宿主工具名 `agent_plan`，对应用户可见的 `agent_graph` 改图能力，子进程同样不可用。
+- 禁用 `agent_task` / `agent_graph` / `agent_dispatch`（递归守卫，子代理不得再编排）
 - 输出超 40 KB 截断
 
 **前置**：未进入模式且 `allowUnknownSubagents: false` 时会被白名单拒绝。
 
-### 2.2 `agent_graph`
+### 2.2 默认角色解析
+
+`agent_task` 与 `agent_graph` 的 `role` 参数缺省时，按以下顺序确定：
+
+1. `config.json` 的 `roles.default`（非空时）；
+2. 搜索根下**首个**可用角色（按字母序）。
+
+两级都取不到时报错：「没有可用角色：在 roles/ 下放一个角色文件，或在 config.json 里设 roles.default」。
+
+角色由用户在 `roles/` 下自定义，**代码里不写死任何角色名**。`src/domain/naming.rs` 有一个扫描测试守着这条规则：生产代码里一旦出现角色名 / 模式名 / 模型名字面量，测试直接失败。
+
+### 2.3 `agent_graph`
 
 查看、建图、改图、导出、加载、清空。六个 action 操作同一份数据。
 
 | 参数 | 适用 action | 说明 |
 |---|---|---|
 | `action` | 全部 | `show`（默认）/ `set` / `update` / `load` / `clear` |
-| `role` | set / update | 节点未声明 role 时的默认角色，缺省 `worker` |
+| `role` | set / update | 节点未声明 role 时的默认角色，缺省见下方「默认角色解析」 |
 | `nodes` | set | 节点数组，**必须非空** |
 | `addNodes` | update | 追加节点 |
 | `removeIds` | update | 移除节点 |
@@ -161,18 +171,18 @@ graph TD
 
 **为什么合并**：`set` 与 `load` 都在「替换整图」，只是数据来源不同（参数 vs 文件）。分成四个工具时，调用方要先判断「这算编辑还是算管理」，而这个区分本身没有意义。
 
-### 2.3 `mode_switch`
+### 2.4 `mode_switch`
 
 | 参数 | 说明 |
 |---|---|
 | `action` | `list`（列模式）/ `enter`（进入）/ `exit`（退出），缺省 list |
 | `mode` | `action=enter` 时的模式名 |
 
-**场景**：在 build / plan / orchestrator / research / test 间切换。
+**场景**：在 build / plan / research / team / test 间切换。
 
 进入模式会同时改写三样东西：系统提示词追加段、活跃工具集、可选模型。状态写进进程级全局槽（不是会话分支）。
 
-### 2.4 `mode_current`
+### 2.5 `mode_current`
 
 报告当前模式、可用工具清单、可派发角色。
 
@@ -180,7 +190,7 @@ graph TD
 
 **场景**：确认所处模式；排查「为什么派发被拒」。
 
-### 2.5 `mode_submit`
+### 2.6 `mode_submit`
 
 统一退出工具。`submit.required` 的模式必须先提交内容才能退出。
 
@@ -190,7 +200,7 @@ graph TD
 
 **场景**：plan 模式提交方案后退出。未进入模式时调用会报错。
 
-### 2.6 `agent_session_probe`
+### 2.7 `agent_session_probe`
 
 对比 `__rpi.sessionId` 与 `GetExecutionContext.sessionId`，判断哪种来源能拿到稳定会话 UUID。
 
@@ -215,10 +225,10 @@ graph TD
 
 | 模式 | 工具数 | 模型 | 用途 |
 |---|---|---|---|
-| `build` | 9 | 继承当前 | 直接实现，可派发全部角色 |
+| `build` | 6 | 继承当前 | 独立执行单点任务（小改、轻量规划/拆解、调查实践），不派发 |
 | `plan` | 5 | `opendesign/kimi-k2.7-code` | 只读探索，产出业务规格到 `.spec/` |
-| `orchestrator` | 7 | `opendesign/kimi-k2.7-code` | 拆 WBS → `ask_user` 审批 → 建图并行派发 |
 | `research` | 5 | `magpie/group/fastest-first` | 只读调查与问答 |
+| `team` | 7 | `opendesign/kimi-k2.7-code` | 调 `wbs` 拆解 → `ask_user` 审批 → 建图并行派发 |
 | `test` | 65 | 继承当前 | 全工具全角色，扩展自测专用 |
 
 ---

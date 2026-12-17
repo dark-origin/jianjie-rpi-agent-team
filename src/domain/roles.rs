@@ -12,6 +12,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::domain::config::RoleDefaults;
+
 /// 单个角色的解析结果。
 #[derive(Debug, Clone)]
 pub struct RolePrompt {
@@ -178,6 +180,26 @@ fn role_from_path(path: &Path) -> Option<String> {
     }
 }
 
+/// 解析未指定角色时应使用的默认角色。
+///
+/// 优先级：
+/// 1. `config.json` 的 `roles.default`；
+/// 2. 搜索根下**首个**可用角色（按字母序）。
+///
+/// 角色由用户定义，所以这里不写死任何角色名。两级都取不到时返回
+/// `Err`，让调用方明确报「没有可用角色」，而不是悄悄用一个不存在的角色。
+pub fn resolve_default_role(defaults: &RoleDefaults, cwd: Option<&Path>) -> Result<String, String> {
+    if let Some(name) = defaults.default_role() {
+        if !is_valid_role_name(name) {
+            return Err(format!("roles.default 名非法: `{name}`"));
+        }
+        return Ok(name.to_string());
+    }
+    list_roles(cwd).into_iter().next().ok_or_else(|| {
+        "没有可用角色：在 roles/ 下放一个角色文件，或在 config.json 里设 roles.default".to_string()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,7 +260,7 @@ mod tests {
     /// 回归：`modes/` 目录不是 preset，不能被当成角色来源。
     ///
     /// 早期把任意子目录都当 preset 展开，导致 `agent_roles` 把模式名
-    /// （build / plan / research / orchestrator / test）列成「提示词缺失
+    /// （build / plan / research / team / test）列成「提示词缺失
     /// 的角色」，误导使用者以为存在同名角色。
     #[test]
     fn list_roles_excludes_modes_directory() {

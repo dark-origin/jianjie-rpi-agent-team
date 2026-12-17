@@ -14,14 +14,14 @@ use crate::tools;
 
 /// 工具名，与 [`execute_all`] 顺序一一对应。
 pub const TOOL_NAMES: [&str; 8] = [
-    "agent_task",
-    "agent_graph",
-    "agent_dispatch",
-    "agent_roles",
-    "agent_session_probe",
-    "mode_switch",
-    "mode_current",
-    "mode_submit",
+    crate::domain::naming::host_tool::AGENT_TASK,
+    crate::domain::naming::host_tool::AGENT_GRAPH,
+    crate::domain::naming::host_tool::AGENT_DISPATCH,
+    crate::domain::naming::host_tool::AGENT_ROLES,
+    crate::domain::naming::host_tool::AGENT_SESSION_PROBE,
+    crate::domain::naming::host_tool::MODE_SWITCH,
+    crate::domain::naming::host_tool::MODE_CURRENT,
+    crate::domain::naming::host_tool::MODE_SUBMIT,
 ];
 
 /// 进程级的宿主通道（每个注册一份即可；切换模式只需要它）。

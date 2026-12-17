@@ -4,7 +4,7 @@
 //!
 //! 1. **主 Agent 模式切换**（`/mode` 命令 + `mode_switch` 工具）——改系统
 //!    提示词、换工具集、可选换模型，状态存进会话分支。
-//! 2. **Sub Agent 派发**（`agent_task` / `agent_plan` / `agent_dispatch` /
+//! 2. **Sub Agent 派发**（`agent_task` / `agent_graph` / `agent_dispatch` /
 //!    `agent_roles`）——起子进程执行，每个子进程带自己的提示词、模型与工具白名单。
 //!
 //! # 分层

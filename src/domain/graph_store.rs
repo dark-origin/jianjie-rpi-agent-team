@@ -417,4 +417,26 @@ mod tests {
         let b = graph_path(cwd, Some("session-b"));
         assert_ne!(a, b);
     }
+
+    /// `load` 必须接受与 `set` 同样简写的节点：只有 id/task 也能读。
+    ///
+    /// 早先 `Node` 把 `deps` / `role` / `status` 等字段当成必填，导致
+    /// `agent_graph action=set` 能用的简写一旦落盘再用 `load` 读回来就报
+    /// `missing field`——同一个工具的两种入口对输入格式要求不一致。
+    #[test]
+    fn load_accepts_minimal_nodes() {
+        let dir = std::env::temp_dir().join("agent-team-graph-lenient");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("minimal.json");
+        std::fs::write(&path, r#"{"nodes":[{"id":"a","task":"t"}]}"#).unwrap();
+
+        let graph = load_from(&path).unwrap();
+        assert_eq!(graph.nodes.len(), 1);
+        assert_eq!(graph.nodes[0].id, "a");
+        assert!(graph.nodes[0].deps.is_empty());
+        assert_eq!(graph.nodes[0].status, Status::Pending);
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+    }
 }

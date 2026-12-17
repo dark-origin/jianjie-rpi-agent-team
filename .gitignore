@@ -7,3 +7,7 @@ local-secret.txt
 desktop-plugin/resources/native/windows-x86_64/jianjie_rpi_agent_team.dll
 .rpi/extensions/.dev/*
 .rpi/agent-team/graphs/*
+.rpi/poc/*
+
+# CodeGraph 本地索引缓存（每台机器不同，不入库）
+.codegraph/

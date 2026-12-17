@@ -7,6 +7,7 @@ pub mod config;
 pub mod graph;
 pub mod graph_store;
 pub mod mode;
+pub mod naming;
 pub mod proctree;
 pub mod roles;
 pub mod spawn;

@@ -81,9 +81,12 @@ pub fn run(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {
         .map(|id| {
             let role = runtime::with_graph(session.as_deref(), |s: &mut GraphSlot| {
                 s.graph.get(id).map(|n| n.role.clone())
-            })
-            .unwrap_or_else(|| "worker".to_string());
-            format!("{role}#{id}")
+            });
+            match role {
+                // 节点建图时 role 已填实；这里只是防御性展示。
+                Some(role) => format!("{role}#{id}"),
+                None => format!("#{id}"),
+            }
         })
         .collect();
     board.declare(labels.clone());

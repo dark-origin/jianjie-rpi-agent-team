@@ -24,14 +24,17 @@ pub fn run(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {
             task.len()
         ));
     }
-    let role = str_field(params, "role").unwrap_or("worker");
-    if !roles::is_valid_role_name(role) {
-        return Err(format!("role 名非法: `{role}`"));
-    }
     let cwd = cwd_of(params);
     let loaded = Loaded::load(cwd.as_deref());
-    check_subagent_allowed(role, &loaded)?;
-    let mut plan = plan_for(role, &loaded, cwd.as_deref());
+    let role: String = match str_field(params, "role") {
+        Some(name) => name.to_string(),
+        None => roles::resolve_default_role(&loaded.config.roles, cwd.as_deref())?,
+    };
+    if !roles::is_valid_role_name(&role) {
+        return Err(format!("role 名非法: `{role}`"));
+    }
+    check_subagent_allowed(&role, &loaded)?;
+    let mut plan = plan_for(&role, &loaded, cwd.as_deref());
 
     if let Some(turns) = u64_field(params, "maxTurns") {
         plan.max_turns = turns.clamp(1, 32);
@@ -48,7 +51,7 @@ pub fn run(params: &Value, slot: &Arc<Slot>) -> Result<String, String> {
     board.update(&format!("{role}#task"), "running", "");
     slot.install_board(board.clone());
     let launch = Launch {
-        role,
+        role: &role,
         task,
         prompt: plan.prompt.as_deref(),
         provider: plan.provider.as_deref(),

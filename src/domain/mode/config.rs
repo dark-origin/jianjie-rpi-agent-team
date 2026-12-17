@@ -54,8 +54,14 @@ impl Default for SubmitSpec {
     }
 }
 
+/// `mode_submit` 的默认参数名。
+///
+/// 这是**参数名**，不是模式名；用中性词避免与任何具体模式混淆。
+/// 各模式可在 frontmatter 的 `submit.param` 里覆盖。
+const DEFAULT_SUBMIT_PARAM: &str = "content";
+
 fn default_submit_param() -> String {
-    "plan".to_string()
+    DEFAULT_SUBMIT_PARAM.to_string()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -399,7 +405,7 @@ mod tests {
         assert_eq!(mode.tools, vec!["read", "mode_submit"]);
         assert!(mode.allowed_subagents.is_empty());
         assert!(!mode.submit.required);
-        assert_eq!(mode.submit.param, "plan");
+        assert_eq!(mode.submit.param, "content");
         assert_eq!(mode.inject_as, InjectAs::Append);
         assert_eq!(mode.body, "正文");
     }
@@ -512,39 +518,12 @@ mod tests {
         assert!(loaded.errors.iter().any(|e| e.contains("ghost")));
     }
 
-    #[test]
-    fn orchestrator_mode_parses() {
-        let home = crate::infra::paths::agent_home();
-        let Some(home) = home else {
-            return;
-        };
-        let dir = home.join("agent-team");
-        if !dir.is_dir() {
-            return;
-        }
-        let loaded = crate::domain::mode::config::Loaded::load(None);
-        let orch = loaded.modes.get("orchestrator");
-        match orch {
-            Some(spec) => {
-                assert!(spec.tools.contains(&"agent_plan".to_string()));
-                assert!(spec.tools.contains(&"ask_user".to_string()));
-                assert!(!spec.tools.contains(&"bash".to_string()));
-                assert!(!loaded.errors.iter().any(|e| e.contains("orchestrator")));
-                println!(
-                    "orchestrator 解析成功: label={} tools={:?}",
-                    spec.label, spec.tools
-                );
-            }
-            None => println!("未找到 orchestrator（可能 home 目录不同）"),
-        }
-    }
-
-    /// test 模式必须能解析，且开放全部关键能力。
+    /// 用户目录下的所有模式都必须解析干净。
     ///
-    /// 它是扩展自测用的「全开」模式：工具缺失会让验证链断掉，
-    /// 因此这里逐项断言关键工具都在。
+    /// 只校验「解析结果自洽」，不点名任何具体模式：模式名完全由
+    /// `modes/*.md` 的文件名决定，用户改名不应让这个测试失效。
     #[test]
-    fn test_mode_opens_full_toolset() {
+    fn user_modes_parse_without_errors() {
         let Some(home) = crate::infra::paths::agent_home() else {
             return;
         };
@@ -552,8 +531,43 @@ mod tests {
             return;
         }
         let loaded = Loaded::load(None);
-        let Some(spec) = loaded.modes.get("test") else {
-            return; // 该模式只在用户目录存在时校验
+        assert!(
+            loaded.errors.is_empty(),
+            "用户配置解析报错: {:?}",
+            loaded.errors
+        );
+        // 每个模式都得有退出工具，否则进去出不来。
+        let submit = crate::domain::mode::constants::SUBMIT_TOOL;
+        for spec in loaded.modes.values() {
+            assert!(
+                spec.tools.iter().any(|t| t == submit),
+                "模式 `{}` 缺少退出工具 `{submit}`",
+                spec.name
+            );
+        }
+    }
+
+    /// 若用户配置了「全开」模式，它必须覆盖关键能力。
+    ///
+    /// 按**工具数量**识别谁是全开模式，不按名字 —— 谁承担这个角色由
+    /// 用户配置决定，改名或换文件都不该让测试失效。
+    #[test]
+    fn full_toolset_mode_opens_everything() {
+        let Some(home) = crate::infra::paths::agent_home() else {
+            return;
+        };
+        if !home.join("agent-team").is_dir() {
+            return;
+        }
+        let loaded = Loaded::load(None);
+        // 工具数 ≥ 20 视为「全开」；用户没配就跳过，不绑定具体配置。
+        let Some(spec) = loaded
+            .modes
+            .values()
+            .filter(|s| s.tools.len() >= 20)
+            .max_by_key(|s| s.tools.len())
+        else {
+            return;
         };
         for tool in [
             "read",
@@ -562,7 +576,7 @@ mod tests {
             "write",
             "powershell",
             "agent_task",
-            "agent_plan",
+            "agent_graph",
             "agent_dispatch",
             "agent_roles",
             "mode_switch",
@@ -576,17 +590,24 @@ mod tests {
         ] {
             assert!(
                 spec.tools.iter().any(|t| t == tool),
-                "test 模式缺少工具 `{tool}`"
+                "全开模式 `{}` 缺少工具 `{tool}`",
+                spec.name
             );
         }
-        // 全角色可派发。
-        assert!(spec.allows_subagent("coder"));
-        assert!(spec.allows_subagent("reviewer"));
+        // 全角色可派发：要么声明 "*"，要么覆盖 roles/ 下全部角色。
+        let covers_all_roles = spec.allowed_subagents.iter().any(|r| r == "*")
+            || loaded.roles.keys().all(|r| spec.allows_subagent(r));
+        assert!(
+            covers_all_roles,
+            "全开模式 `{}` 应可派发全部角色",
+            spec.name
+        );
         // 第三方编排工具不应混入，避免两套 dispatch 语义打架。
         for excluded in ["subagent", "delegate_task"] {
             assert!(
                 !spec.tools.iter().any(|t| t == excluded),
-                "test 模式不应包含 `{excluded}`"
+                "全开模式 `{}` 不应包含 `{excluded}`",
+                spec.name
             );
         }
     }

@@ -35,9 +35,26 @@ pub fn load(params: &Value) -> Result<String, String> {
     let cwd = cwd_of(params);
     let path = resolve_path(raw, cwd.as_deref());
 
-    let graph = graph_store::load_from(&path)?;
+    let mut graph = graph_store::load_from(&path)?;
     if graph.nodes.is_empty() {
         return Err(format!("`{}` 里没有任何节点", path.display()));
+    }
+
+    // 文件里的节点可以省略宽松字段，这里用配置默认值补齐，
+    // 避免出现 max_turns=0 / 空角色这类不可执行的状态。
+    let loaded = crate::domain::mode::config::Loaded::load(cwd.as_deref());
+    let fallback_role =
+        crate::domain::roles::resolve_default_role(&loaded.config.roles, cwd.as_deref())?;
+    for node in &mut graph.nodes {
+        if node.role.trim().is_empty() {
+            node.role = fallback_role.clone();
+        }
+        if node.max_turns == 0 {
+            node.max_turns = loaded.config.defaults.max_turns;
+        }
+        if node.timeout_seconds == 0 {
+            node.timeout_seconds = loaded.config.defaults.timeout_seconds;
+        }
     }
 
     // 波次运行中替换图会让在跑的节点失去归属，必须先挡住。

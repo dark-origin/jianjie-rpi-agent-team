@@ -100,7 +100,7 @@ rpi 1.2.1 的 TUI **不渲染**工具结果里的 Markdown 表格语法，`| a |
 在输入框按 **Tab** 切到下一个模式，**Shift+Tab** 切到上一个。
 
 ```
-当前 build → 按 Tab → orchestrator → 按 Tab → plan → ... → test → 按 Tab → build
+当前 build → 按 Tab → plan → 按 Tab → research → ... → test → 按 Tab → build
 ```
 
 ### 切换顺序
@@ -108,7 +108,7 @@ rpi 1.2.1 的 TUI **不渲染**工具结果里的 Markdown 表格语法，`| a |
 以 `config.json` 的 `modes.default` 为首，其余按字母序：
 
 ```text
-default = build  →  build → orchestrator → plan → research → test → build
+default = build  →  build → plan → research → team → test → build
 ```
 
 `default` 指向不存在的模式时忽略它，只用字母序。

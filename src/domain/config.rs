@@ -101,6 +101,21 @@ impl ShortcutConfig {
 pub struct RoleDefaults {
     /// 是否允许派发未在 `roles/` 中声明的角色名。
     pub allow_unknown: bool,
+    /// 未指定角色时使用的默认角色名。
+    ///
+    /// 角色是用户可配置的，所以默认值也必须来自配置而不是写死。
+    /// `None` 时按「首个可用角色」解析；一个都没有才报错。
+    pub default: Option<String>,
+}
+
+impl RoleDefaults {
+    /// 取出默认角色名；空串视为未配置。
+    pub fn default_role(&self) -> Option<&str> {
+        self.default
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
 }
 
 /// 并发与进度板展示控制。
@@ -210,6 +225,18 @@ mod tests {
         assert_eq!(config.defaults.inject_as, InjectAs::Append);
         assert!(config.modes.allow_unknown_subagents);
         assert!(!config.roles.allow_unknown);
+        // 默认角色不写死：未配置时为 None，由调用方按可用角色解析。
+        assert!(config.roles.default.is_none());
+        assert!(config.roles.default_role().is_none());
+    }
+
+    #[test]
+    fn roles_default_is_configurable() {
+        let config: Config = serde_json::from_str(r#"{"roles": {"default": "my-role"}}"#).unwrap();
+        assert_eq!(config.roles.default_role(), Some("my-role"));
+        // 空串视为未配置。
+        let blank: Config = serde_json::from_str(r#"{"roles": {"default": "  "}}"#).unwrap();
+        assert!(blank.roles.default_role().is_none());
     }
 
     #[test]

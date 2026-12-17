@@ -21,7 +21,7 @@
 //! 以 `config.json` 的 `modes.default` 为首，其余按字母序：
 //!
 //! ```text
-//! default = build  →  build → orchestrator → plan → research → test → build
+//! default = build  →  build → plan → research → team → test → build
 //! ```
 //!
 //! 未进入任何模式时，Tab 切到序列首项（即 `modes.default`）。

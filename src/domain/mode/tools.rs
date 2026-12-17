@@ -232,9 +232,10 @@ mod tests {
     }
 
     #[test]
-    fn submit_param_defaults_to_plan() {
+    fn submit_param_defaults_to_neutral_name() {
         let spec = crate::domain::mode::config::SubmitSpec::default();
-        assert_eq!(spec.param, "plan");
+        // 默认值必须是中性参数名，不能借用某个模式的名字。
+        assert_eq!(spec.param, "content");
         assert!(!spec.required);
     }
 }

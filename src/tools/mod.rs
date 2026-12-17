@@ -28,6 +28,7 @@
 
 pub mod dispatch;
 pub mod graph;
+pub mod mode_tools;
 pub mod roles;
 pub mod session_probe;
 pub mod task;
@@ -53,6 +54,9 @@ pub fn schema(name: &str) -> Value {
         "agent_dispatch" => dispatch::schema::schema(),
         "agent_roles" => roles::schema::schema(),
         "agent_session_probe" => session_probe::schema::schema(),
+        "mode_switch" => mode_tools::schema::switch_schema(),
+        "mode_current" => mode_tools::schema::current_schema(),
+        "mode_submit" => mode_tools::schema::submit_schema(),
         _ => serde_json::json!({ "type": "object", "properties": {} }),
     }
 }
@@ -65,6 +69,9 @@ pub fn description(name: &str) -> &'static str {
         "agent_dispatch" => dispatch::schema::DESCRIPTION,
         "agent_roles" => roles::schema::DESCRIPTION,
         "agent_session_probe" => session_probe::schema::DESCRIPTION,
+        "mode_switch" => mode_tools::schema::SWITCH_DESCRIPTION,
+        "mode_current" => mode_tools::schema::CURRENT_DESCRIPTION,
+        "mode_submit" => mode_tools::schema::SUBMIT_DESCRIPTION,
         _ => "rpi agent team tool",
     }
 }

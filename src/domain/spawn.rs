@@ -18,7 +18,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// 递归守卫：子代理不得再编排。
-pub const EXCLUDED_TOOLS: &str = "agent_task,agent_plan,agent_dispatch";
+pub fn excluded_tools() -> String {
+    crate::domain::naming::excluded_tools()
+}
 
 /// 回填编排层前的输出上限。
 pub const MAX_OUTPUT_BYTES: usize = 40_000;
@@ -62,7 +64,7 @@ pub fn child_command(exe: &Path, launch: &Launch<'_>) -> Command {
         .arg("--no-session")
         // 递归守卫。
         .arg("--exclude-tools")
-        .arg(EXCLUDED_TOOLS);
+        .arg(excluded_tools());
 
     if let Some(prompt) = launch.prompt.filter(|p| !p.trim().is_empty()) {
         command.arg("--append-system-prompt").arg(prompt);
@@ -370,7 +372,7 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         let index = args.iter().position(|a| a == "--exclude-tools").unwrap();
-        assert_eq!(args[index + 1], EXCLUDED_TOOLS);
+        assert_eq!(args[index + 1], excluded_tools());
         let env: Vec<_> = command
             .get_envs()
             .map(|(k, v)| {
